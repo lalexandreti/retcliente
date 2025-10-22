@@ -262,6 +262,11 @@ with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
     ou carregue seu próprio CSV.
     """)
 
+    # << NOVO: logos no topo >>
+    with gr.Row():
+        gr.Image("MARCADOR.png", show_label=False, height=80)
+        gr.Image("logo_ppca.png", show_label=False, height=80)
+        
     with gr.Tab("📥 Dados & EDA"):
         with gr.Row():
             in_file = gr.File(label="CSV de entrada", file_types=[".csv"], file_count="single")
