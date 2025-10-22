@@ -3,20 +3,19 @@
 App: Retenção de Clientes (Churn) — Regressão Logística
 PPCA/UnB — AEDI — Tarefa 5
 
-Padrão do usuário (Blocos 1/5 a 5/5)
+Padrão do usuário (Blocos 1/5 a 5/5).
 
-• carrega um CSV de clientes, realiza EDA, valida pressupostos básicos da Regressão Logística, permite balanceamento de classes (SMOTE) e regularização (L1/L2) e, por fim,
-  treina e avalia o modelo com métricas (AUC/ROC, acurácia, precisão, sensibilidade, especificidade) e interpreta os coeficientes/odds ratio e importância de variáveis.
+• Objetivo: carregar CSV, rodar EDA, validar pressupostos simples, balancear classes (SMOTE) e treinar
+  Regressão Logística (L1/L2), com métricas (AUC/ROC, acurácia, precisão, sensibilidade, especificidade, F1),
+  matriz de confusão, VIF e interpretação (coeficientes & odds ratio).
 
-• Compatibilidade: qualquer base tabular com uma coluna-alvo binária (e.g., churn: 0/1, stay/leave).
-  O app permite selecionar a coluna alvo e as features. 
-  Tem preset automático para o dataset Churn_Modelling.csv (alvo: `Exited`).
+• Compatibilidade: qualquer base tabular com alvo binário (0/1). Inclui preset p/ data/Churn_Modelling.csv (alvo: Exited).
 
+• Execução: feito para Hugging Face Spaces (Gradio). Este arquivo deve se chamar app.py.
 """
 
-
 # ================================================================
-# Bloco 1/5 — Imports, Config, Seed e Helpers
+# Bloco 1/5 — Imports, Configurações, Seed e Helpers
 # ================================================================
 import os, warnings
 from dataclasses import dataclass
@@ -26,7 +25,7 @@ import numpy as np
 import pandas as pd
 
 import matplotlib
-matplotlib.use("Agg")
+matplotlib.use("Agg")  # headless
 import matplotlib.pyplot as plt
 
 import gradio as gr
@@ -51,6 +50,7 @@ warnings.filterwarnings("ignore")
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
 
+# ---- Helpers gráficos e métricas ----
 def _plot_roc(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     fpr, tpr, _ = roc_curve(y_true, y_proba)
     auc = roc_auc_score(y_true, y_proba)
@@ -64,15 +64,17 @@ def _plot_roc(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     plt.tight_layout()
     return fig
 
+
 def _plot_target_balance(y: pd.Series, target_name: str) -> plt.Figure:
     vc = y.value_counts().sort_index()
     fig = plt.figure(figsize=(5, 4))
     vc.plot(kind="bar")
-    plt.title(f"Distribuição da variável alvo: {target_name}")
+    plt.title(f"Distribuição do alvo: {target_name}")
     plt.xlabel("Classe")
     plt.ylabel("Contagem")
     plt.tight_layout()
     return fig
+
 
 def _confusion_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
@@ -80,15 +82,17 @@ def _confusion_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, floa
     prec = precision_score(y_true, y_pred, zero_division=0)
     rec = recall_score(y_true, y_pred)
     f1 = f1_score(y_true, y_pred)
-    spec = tn / (tn + fp) if (tn + fp) > 0 else float('nan')
+    spec = tn / (tn + fp) if (tn + fp) > 0 else float("nan")
     return {"acuracia": acc, "precisao": prec, "sensibilidade": rec, "especificidade": spec, "f1": f1}
+
 
 def _odds_ratio_df(feature_names: List[str], coefs: np.ndarray) -> pd.DataFrame:
     df = pd.DataFrame({"variavel": feature_names, "coef": coefs})
-    df["odds_ratio"] = np.exp(df["coef"])
+    df["odds_ratio"] = np.exp(df["coef"])  # exp(beta)
     df["importancia_abs"] = df["coef"].abs()
     df = df.sort_values("importancia_abs", ascending=False).reset_index(drop=True)
     return df[["variavel", "coef", "odds_ratio"]]
+
 
 def _numeric_categorical_cols(df: pd.DataFrame, target: str) -> Tuple[List[str], List[str]]:
     num_cols, cat_cols = [], []
@@ -98,14 +102,17 @@ def _numeric_categorical_cols(df: pd.DataFrame, target: str) -> Tuple[List[str],
         (num_cols if pd.api.types.is_numeric_dtype(df[c]) else cat_cols).append(c)
     return num_cols, cat_cols
 
+
 def _compute_vif(df_num: pd.DataFrame) -> Optional[pd.DataFrame]:
+    """VIF apenas para numéricas (pré-encoding)."""
     if df_num.empty or df_num.shape[1] < 2:
         return None
     X = sm.add_constant(df_num)
     out = []
-    for i in range(1, X.shape[1]):
+    for i in range(1, X.shape[1]):  # pula a constante
         out.append({"variavel": X.columns[i], "VIF": float(variance_inflation_factor(X.values, i))})
     return pd.DataFrame(out).sort_values("VIF", ascending=False)
+
 
 # IDs comuns do dataset de exemplo
 KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
@@ -118,6 +125,7 @@ def detect_churn_preset(df: pd.DataFrame) -> Optional[Tuple[str, List[str]]]:
         return target, feats
     return None
 
+
 # ================================================================
 # Bloco 2/5 — Carga de Dados + EDA
 # ================================================================
@@ -127,18 +135,20 @@ class EDAResult:
     target_plot: Optional[plt.Figure]
     head_html: str
 
+
 def run_eda(df: pd.DataFrame, target_col: str) -> EDAResult:
     assert target_col in df.columns, "Coluna alvo não encontrada no dataset."
     y = df[target_col]
     lines = [
         f"Linhas: {df.shape[0]} | Colunas: {df.shape[1]}",
         f"Tipos:\n{df.dtypes.to_string()}",
-        "\nDistribuição do alvo:\n" + y.value_counts(dropna=False).to_string()
+        "\nDistribuição do alvo:\n" + y.value_counts(dropna=False).to_string(),
     ]
     vc = y.value_counts()
     bal = (vc.min() / vc.max()) if not vc.empty else np.nan
     lines.append(f"Balanceamento (min/max): {bal:.3f}")
     return EDAResult("\n".join(lines), _plot_target_balance(y, target_col), df.head(10).to_html(index=False))
+
 
 # ================================================================
 # Bloco 3/5 — Modelagem (Treino e Avaliação)
@@ -153,6 +163,7 @@ class TrainConfig:
     use_smote: bool = False
     max_iter: int = 2000
 
+
 @dataclass
 class TrainResult:
     metrics: Dict[str, float]
@@ -162,42 +173,63 @@ class TrainResult:
     cmatrix_html: str
     feature_names: List[str]
 
+
 def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
+    # Remove identificadores comuns
     drop_cols = [c for c in df.columns if c.lower() in KNOWN_ID_COLS]
     df = df.drop(columns=drop_cols)
+
     assert cfg.target in df.columns, "Coluna alvo inválida."
     cols = list(set(cfg.features + [cfg.target]))
     data = df[cols].dropna()
+
     y = data[cfg.target]
     X = data.drop(columns=[cfg.target])
 
+    # Tipos
     num_cols, cat_cols = _numeric_categorical_cols(data, cfg.target)
+
+    # VIF (numéricas)
     vif_html = None
     if num_cols:
         vif_df = _compute_vif(data[num_cols])
         if vif_df is not None:
             vif_html = vif_df.to_html(index=False)
 
+    # Pré-processamento
     numeric_transformer = Pipeline([("scaler", StandardScaler())])
+    # scikit-learn >=1.3: use sparse_output=False
     categorical_transformer = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
-    pre = ColumnTransformer([("num", numeric_transformer, num_cols),
-                             ("cat", categorical_transformer, cat_cols)],
-                            remainder="drop")
 
-    logreg = LogisticRegression(penalty=cfg.penalty, C=cfg.C, max_iter=cfg.max_iter,
-                                solver="saga", random_state=RANDOM_SEED)
+    pre = ColumnTransformer(
+        [("num", numeric_transformer, num_cols),
+         ("cat", categorical_transformer, cat_cols)],
+        remainder="drop"
+    )
+
+    # Modelo
+    logreg = LogisticRegression(
+        penalty=cfg.penalty, C=cfg.C, max_iter=cfg.max_iter,
+        solver="saga", random_state=RANDOM_SEED
+    )
+
     steps = [("pre", pre)]
     if cfg.use_smote:
         steps.append(("smote", SMOTE(random_state=RANDOM_SEED)))
     steps.append(("clf", logreg))
     pipe = ImbPipeline(steps)
 
-    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=cfg.test_size,
-                                          random_state=RANDOM_SEED, stratify=y)
+    # Split e treino
+    Xtr, Xte, ytr, yte = train_test_split(
+        X, y, test_size=cfg.test_size, random_state=RANDOM_SEED, stratify=y
+    )
     pipe.fit(Xtr, ytr)
+
+    # Predições
     y_proba = pipe.predict_proba(Xte)[:, 1]
     y_pred = (y_proba >= 0.5).astype(int)
 
+    # Métricas
     metrics = _confusion_metrics(yte.values, y_pred)
     metrics["auc"] = roc_auc_score(yte, y_proba)
 
@@ -205,9 +237,10 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
     cm_df = pd.DataFrame([[tn, fp], [fn, tp]],
                          columns=["Pred 0", "Pred 1"], index=["Real 0", "Real 1"])
     cm_html = cm_df.to_html()
+
     roc_fig = _plot_roc(yte.values, y_proba)
 
-    # nomes pós-encoding
+    # Nomes pós-encoding e Odds Ratio
     feat_names = []
     if num_cols:
         feat_names += [f"num__{c}" for c in num_cols]
@@ -215,9 +248,10 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
         ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
         feat_names += [f"cat__{n}" for n in ohe.get_feature_names_out(cat_cols)]
     coefs = pipe.named_steps["clf"].coef_.ravel()
-    odds = _odds_ratio_df(feat_names, coefs).to_html(index=False)
+    odds_html = _odds_ratio_df(feat_names, coefs).to_html(index=False)
 
-    return TrainResult(metrics, odds, vif_html, roc_fig, cm_html, feat_names)
+    return TrainResult(metrics, odds_html, vif_html, roc_fig, cm_html, feat_names)
+
 
 # ================================================================
 # Bloco 4/5 — Saídas e Relatório
@@ -231,6 +265,7 @@ def format_metrics(m: Dict[str, float]) -> str:
         f"Especificidade: {m.get('especificidade', float('nan')):.4f}",
         f"F1-score: {m.get('f1', float('nan')):.4f}",
     ])
+
 
 def make_report_summary(cfg: TrainConfig, tr: TrainResult) -> str:
     lines = [
@@ -250,6 +285,7 @@ def make_report_summary(cfg: TrainConfig, tr: TrainResult) -> str:
         lines.append("(Falha ao ler a tabela de odds para sumarização.)")
     return "\n".join(lines)
 
+
 # ================================================================
 # Bloco 5/5 — Interface (Gradio)
 # ================================================================
@@ -258,15 +294,15 @@ CSS = ":root { --block-label-padding: 6px 8px; }"
 with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
     gr.Markdown("""
     # 🧩 PPCA — Tarefa 5 | Retenção de Clientes — Regressão Logística (Churn)
-    **Padrão (Blocos 1/5 → 5/5)**. Use o preset automático para **data/Churn_Modelling.csv** (alvo: `Exited`)
-    ou carregue seu próprio CSV.
+    **Padrão (Blocos 1/5 → 5/5)**. Use o preset para **data/Churn_Modelling.csv** (alvo `Exited`)
+    ou carregue seu CSV.
     """)
 
-    # << NOVO: logos no topo >>
+    # Logos no topo (arquivos na raiz do Space)
     with gr.Row():
         gr.Image("MARCADOR.png", show_label=False, height=80)
         gr.Image("logo_ppca.png", show_label=False, height=80)
-        
+
     with gr.Tab("📥 Dados & EDA"):
         with gr.Row():
             in_file = gr.File(label="CSV de entrada", file_types=[".csv"], file_count="single")
@@ -310,8 +346,10 @@ with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
         with gr.Row():
             report_box = gr.Textbox(label="Resumo para Relatório (copiar/colar)", lines=14)
 
+    # ---- Estado
     state_df = gr.State(None)
 
+    # ---- Callbacks
     def cb_load(file_obj):
         if file_obj is None:
             raise gr.Error("Envie um CSV para continuar.")
@@ -373,7 +411,7 @@ with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
             make_report_summary(cfg, tr),
         )
 
-    # Ações
+    # Ações rápidas
     run_eda_btn = gr.Button("Rodar EDA do Alvo", visible=False)  # compatibilidade
     run_eda_btn.click(cb_eda, inputs=[state_df, target_dd], outputs=[eda_info, eda_plot, head_html])
 
@@ -385,23 +423,43 @@ with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
         met, roc, cm, vif, odds, rep = cb_train(df, target, feats, penalty, C, test_size, use_smote)
         return info, plot, head, met, roc, cm, vif, odds, rep
 
-    update_all_btn.click(cb_update_all,
+    update_all_btn.click(
+        cb_update_all,
         inputs=[state_df, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[eda_info, eda_plot, head_html, metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box])
+        outputs=[eda_info, eda_plot, head_html, metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box]
+    )
 
-    refresh_btn.click(cb_train,
+    refresh_btn.click(
+        cb_train,
         inputs=[state_df, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box])
+        outputs=[metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box]
+    )
 
     def cb_clear():
         return (
-            None, gr.update(value={}), gr.update(choices=[], value=None), gr.update(choices=[], value=[]),
-            "", None, "", "", None, "", "", "", ""
+            None,  # state_df
+            gr.update(value={}),  # cols_out
+            gr.update(choices=[], value=None),  # target_dd
+            gr.update(choices=[], value=[]),    # feats_dd
+            "",  # eda_info
+            None,  # eda_plot
+            "",   # head_html
+            "",   # metrics_box
+            None,  # roc_plot
+            "",   # cm_html
+            "",   # vif_html
+            "",   # odds_html
+            ""    # report_box
         )
 
-    clear_btn.click(cb_clear, inputs=[], outputs=[
-        state_df, cols_out, target_dd, feats_dd, eda_info, eda_plot, head_html,
-        metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box
-    ])
+    clear_btn.click(
+        cb_clear,
+        inputs=[],
+        outputs=[state_df, cols_out, target_dd, feats_dd, eda_info, eda_plot, head_html,
+                 metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box]
+    )
 
-# (Sem demo.launch aqui; no Spaces o objeto global `demo` é descoberto e iniciado automaticamente)
+# ---- Execução no HF Spaces ----
+if __name__ == "__main__":
+    # queue() para estabilidade em Spaces
+    demo.queue().launch(server_name="0.0.0.0", server_port=7860)
