@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """
 App: Retenção de Clientes (Churn) — Regressão Logística
-PPCA/UnB — AEDI — Tarefa 5
+PPCA/UnB — AEDI 
 
 Padrão do usuário (Blocos 1/5 a 5/5).
 
@@ -49,6 +49,40 @@ from statsmodels.stats.outliers_influence import variance_inflation_factor
 warnings.filterwarnings("ignore")
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
+
+
+# ===== Cabeçalho/rodapé no padrão anovaimob =====
+AUTHOR_NAME = "Luiz Alexandre Rodrigues Silva"  # ajuste se quiser
+
+ASSETS = {
+    "top_logo": "assets/MARCADOR.png",
+    "ppca_logo": "assets/logo_ppca.png",
+}
+
+HEADER_MD = f"""
+# 🏦📉 Retenção de Clientes (Churn) — Regressão Logística (UnB/PPCA)
+
+- **Mestrando:** {AUTHOR_NAME}  
+- **Análise Estatística de Dados e Informações – PPCA/UnB**  
+- **Outubro de 2025**
+
+Use o dataset de exemplo **Churn_Modelling.csv** ou carregue o seu.  
+Escolha a coluna **alvo** e as **features**, rode a **EDA** e **treine** o modelo (Logística com L1/L2, SMOTE opcional).
+"""
+
+FOOTER_MD = """
+Compatível com bases tabulares (alvo binário 0/1).  
+Programa de Pós-Graduação em Computação Aplicada (PPCA) — Universidade de Brasília (UnB).
+"""
+
+CUSTOM_CSS = """
+/* Centraliza imagens e melhora legibilidade */
+.svelte-1ipelgc img, .gr-image img { margin-left: auto; margin-right: auto; display: block; }
+.markdown-body table { border-collapse: collapse; }
+.markdown-body table td, .markdown-body table th { border: 1px solid var(--border-color-primary); padding: 6px 10px; }
+"""
+
+
 
 # ---- Helpers gráficos e métricas ----
 def _plot_roc(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
@@ -291,17 +325,16 @@ def make_report_summary(cfg: TrainConfig, tr: TrainResult) -> str:
 # ================================================================
 CSS = ":root { --block-label-padding: 6px 8px; }"
 
-with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
-    gr.Markdown("""
-    # 🧩 PPCA — Tarefa 5 | Retenção de Clientes — Regressão Logística (Churn)
-    **Padrão (Blocos 1/5 → 5/5)**. Use o preset para **data/Churn_Modelling.csv** (alvo `Exited`)
-    ou carregue seu CSV.
-    """)
-
-    # Logos no topo (arquivos na raiz do Space)
-    with gr.Row():
-        gr.Image("MARCADOR.png", show_label=False, height=80)
-        gr.Image("logo_ppca.png", show_label=False, height=80)
+with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
+    # Logos no topo (igual ao anovaimob)
+    with gr.Column():
+        if os.path.exists(ASSETS["top_logo"]):
+            gr.Image(value=ASSETS["top_logo"], show_download_button=False,
+                     interactive=False, label="", height=140)
+        if os.path.exists(ASSETS["ppca_logo"]):
+            gr.Image(value=ASSETS["ppca_logo"], show_download_button=False,
+                     interactive=False, label="", height=60)
+        gr.Markdown(HEADER_MD)
 
     with gr.Tab("📥 Dados & EDA"):
         with gr.Row():
@@ -458,6 +491,9 @@ with gr.Blocks(css=CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
         outputs=[state_df, cols_out, target_dd, feats_dd, eda_info, eda_plot, head_html,
                  metrics_box, roc_plot, cm_html, vif_html, odds_html, report_box]
     )
+
+    # Rodapé
+    gr.Markdown(FOOTER_MD)
 
 # ---- Execução no HF Spaces ----
 if __name__ == "__main__":
