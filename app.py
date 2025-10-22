@@ -1,15 +1,13 @@
 # -*- coding: utf-8 -*-
 """
-App: Retenção de Clientes (Churn) — Regressão Logística
-PPCA/UnB — AEDI — Tarefa 5
-
-Padrão do usuário (Blocos 1/5 a 5/5).
-- Auto-carrega data/Churn_Modelling.csv na inicialização (se existir) e já roda EDA + Treino.
-- Treino & Avaliação aprimorados: grade de métricas, Curva PR e gráfico Top 10 variáveis (|coef|).
+Retenção de Clientes (Churn) — Regressão Logística | PPCA/UnB
+- DADOS & EDA enriquecidos (cartões, faltantes, correlação, prévia)
+- Apelidos PT-BR para colunas (UI mostra apelidos; treino usa nomes originais)
+- Auto-carrega data/Churn_Modelling.csv e já roda EDA + Treino
 """
 
 # ================================================================
-# Bloco 1/5 — Imports, Configurações, Seed e Helpers
+# Bloco 1/5 — Imports, Config, Seed, Cabeçalho e CSS
 # ================================================================
 import os, warnings
 from dataclasses import dataclass
@@ -19,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 import matplotlib
-matplotlib.use("Agg")  # headless
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import gradio as gr
@@ -45,13 +43,9 @@ warnings.filterwarnings("ignore")
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
 
-# ===== Cabeçalho/rodapé no padrão anovaimob =====
+# ===== Cabeçalho/rodapé =====
 AUTHOR_NAME = "Luiz Alexandre Rodrigues Silva"
-
-ASSETS = {
-    "top_logo": "assets/MARCADOR.png",
-    "ppca_logo": "assets/logo_ppca.png",
-}
+ASSETS = {"top_logo": "assets/MARCADOR.png", "ppca_logo": "assets/logo_ppca.png"}
 
 HEADER_MD = f"""
 # 🏦📉 Retenção de Clientes (Churn) — Regressão Logística (UnB/PPCA)
@@ -60,8 +54,8 @@ HEADER_MD = f"""
 - **Análise Estatística de Dados e Informações – PPCA/UnB**  
 - **Outubro de 2025**
 
-Use o dataset de exemplo **Churn_Modelling.csv** ou carregue o seu.  
-Escolha a coluna **alvo** e as **features**, rode a **EDA** e **treine** o modelo (Logística com L1/L2, SMOTE opcional).
+Use **Churn_Modelling.csv** (já carregado) ou envie seu CSV.  
+Escolha **alvo** e **features**, rode a **EDA** e **treine** (Logística L1/L2; SMOTE opcional).
 """
 
 FOOTER_MD = """
@@ -70,18 +64,69 @@ Programa de Pós-Graduação em Computação Aplicada (PPCA) — Universidade de
 """
 
 CUSTOM_CSS = """
-/* Centraliza imagens e melhora legibilidade */
-.svelte-1ipelgc img, .gr-image img { margin-left: auto; margin-right: auto; display: block; }
+.svelte-1ipelgc img, .gr-image img { margin-left:auto; margin-right:auto; display:block; }
 .markdown-body table { border-collapse: collapse; }
 .markdown-body table td, .markdown-body table th { border: 1px solid var(--border-color-primary); padding: 6px 10px; }
-/* grade de métricas */
+
+/* cartões EDA */
+.eda-cards { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:10px; margin:8px 0; }
+.eda-card { padding:10px; border:1px solid var(--border-color-primary); border-radius:10px; text-align:center; }
+.eda-card .big { font-size:22px; font-weight:700; line-height:1.1; }
+.eda-card .lbl { font-size:12px; opacity:.9; }
+
+/* grade métricas */
 .metrics-grid { display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap:8px; margin:6px 0;}
 .metric-card { padding:10px; border:1px solid var(--border-color-primary); border-radius:10px; text-align:center;}
 .metric-card .big { font-size:22px; font-weight:700; line-height:1.1; }
 .metric-card .lbl { font-size:12px; opacity:.9; }
 """
 
-# ---- Helpers gráficos e métricas ----
+# ================================================================
+# Bloco 2/5 — Aliases PT-BR, Helpers de EDA & Modelagem
+# ================================================================
+# Dicionário de apelidos PT-BR para o dataset Kaggle Churn_Modelling.csv
+ALIASES_PT_ORIGLOW = {
+    "rownumber": "Linha",
+    "customerid": "ID do Cliente",
+    "surname": "Sobrenome",
+    "creditscore": "Score de Crédito",
+    "geography": "País/Região",
+    "gender": "Gênero",
+    "age": "Idade",
+    "tenure": "Tempo de Relacionamento (anos)",
+    "balance": "Saldo",
+    "numofproducts": "Qtd de Produtos",
+    "hascrcard": "Possui Cartão de Crédito",
+    "isactivemember": "Cliente Ativo",
+    "estimatedsalary": "Salário Estimado",
+    "exited": "Churn (Saiu)",
+}
+
+def _build_alias_maps(cols: List[str]) -> Tuple[Dict[str, str], Dict[str, str]]:
+    """retorna (orig->alias, alias->orig)"""
+    o2a, a2o = {}, {}
+    for c in cols:
+        alias = ALIASES_PT_ORIGLOW.get(c.lower(), None)
+        if alias is None:
+            # gera apelido legível: "Customer Age" -> "Customer Age"
+            alias = c.strip().replace("_", " ").replace("-", " ").title()
+        o2a[c] = alias
+        a2o[alias] = c
+    return o2a, a2o
+
+def _apply_alias_list(lst: List[str], o2a: Dict[str, str]) -> List[str]:
+    return [o2a.get(x, x) for x in lst]
+
+def _alias_of(name: str, o2a: Dict[str, str]) -> str:
+    return o2a.get(name, name)
+
+def _orig_of(name: str, a2o: Dict[str, str]) -> str:
+    return a2o.get(name, name)
+
+# IDs conhecidos a serem removidos das features
+KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
+
+# ---- Plots auxiliares ----
 def _plot_roc(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     fpr, tpr, _ = roc_curve(y_true, y_proba)
     auc = roc_auc_score(y_true, y_proba)
@@ -106,25 +151,42 @@ def _plot_pr(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     plt.tight_layout()
     return fig
 
-def _plot_target_balance(y: pd.Series, target_name: str) -> plt.Figure:
+def _plot_target_balance(y: pd.Series, target_alias: str) -> plt.Figure:
     vc = y.value_counts().sort_index()
     fig = plt.figure(figsize=(5, 4))
     vc.plot(kind="bar")
-    plt.title(f"Distribuição do alvo: {target_name}")
+    plt.title(f"Distribuição do alvo: {target_alias}")
     plt.xlabel("Classe")
     plt.ylabel("Contagem")
     plt.tight_layout()
     return fig
 
-def _plot_top_features_bar(odds_df: pd.DataFrame, topn: int = 10) -> plt.Figure:
-    top = odds_df.copy()
-    top["|coef|"] = top["coef"].abs()
-    top = top.sort_values("|coef|", ascending=False).head(topn).iloc[::-1]  # para barh ascendente
+def _plot_missing(df: pd.DataFrame, o2a: Dict[str, str]) -> plt.Figure:
+    miss = df.isna().mean().sort_values(ascending=False)
+    fig = plt.figure(figsize=(6, 3.5))
+    plt.bar([_alias_of(c, o2a) for c in miss.index], miss.values * 100)
+    plt.ylabel("% faltantes")
+    plt.xticks(rotation=45, ha="right")
+    plt.title("Faltantes por coluna")
+    plt.tight_layout()
+    return fig
+
+def _plot_corr(df: pd.DataFrame, o2a: Dict[str, str]) -> plt.Figure:
+    num = df.select_dtypes(include=[np.number])
+    if num.shape[1] < 2:
+        fig = plt.figure(figsize=(4, 3))
+        plt.text(0.5, 0.5, "Correlação indisponível\n(< 2 variáveis numéricas)",
+                 ha="center", va="center")
+        plt.axis("off")
+        return fig
+    corr = num.corr(numeric_only=True)
     fig = plt.figure(figsize=(6, 4.5))
-    plt.barh(top["variavel"], top["|coef|"])
-    plt.xlabel("|coeficiente|")
-    plt.ylabel("variável (pós-encoding)")
-    plt.title(f"Top {topn} variáveis por |coef|")
+    im = plt.imshow(corr, cmap="coolwarm", vmin=-1, vmax=1)
+    plt.colorbar(im, fraction=0.046, pad=0.04)
+    ticks = range(len(corr.columns))
+    plt.xticks(ticks, [_alias_of(c, o2a) for c in corr.columns], rotation=45, ha="right")
+    plt.yticks(ticks, [_alias_of(c, o2a) for c in corr.columns])
+    plt.title("Mapa de Correlação (numéricas)")
     plt.tight_layout()
     return fig
 
@@ -153,17 +215,13 @@ def _numeric_categorical_cols(df: pd.DataFrame, target: str) -> Tuple[List[str],
     return num_cols, cat_cols
 
 def _compute_vif(df_num: pd.DataFrame) -> Optional[pd.DataFrame]:
-    """VIF apenas para numéricas (pré-encoding)."""
     if df_num.empty or df_num.shape[1] < 2:
         return None
     X = sm.add_constant(df_num)
     out = []
-    for i in range(1, X.shape[1]):  # pula a constante
+    for i in range(1, X.shape[1]):
         out.append({"variavel": X.columns[i], "VIF": float(variance_inflation_factor(X.values, i))})
     return pd.DataFrame(out).sort_values("VIF", ascending=False)
-
-# IDs comuns do dataset de exemplo
-KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
 
 def detect_churn_preset(df: pd.DataFrame) -> Optional[Tuple[str, List[str]]]:
     cols_lower = {c.lower() for c in df.columns}
@@ -173,33 +231,42 @@ def detect_churn_preset(df: pd.DataFrame) -> Optional[Tuple[str, List[str]]]:
         return target, feats
     return None
 
-
 # ================================================================
-# Bloco 2/5 — Carga de Dados + EDA
+# Bloco 3/5 — EDA & Treino (com aliases)
 # ================================================================
 @dataclass
 class EDAResult:
-    info: str
+    info_html: str
     target_plot: Optional[plt.Figure]
+    miss_plot: Optional[plt.Figure]
+    corr_plot: Optional[plt.Figure]
     head_html: str
 
-def run_eda(df: pd.DataFrame, target_col: str) -> EDAResult:
+def run_eda(df: pd.DataFrame, target_col: str, o2a: Dict[str, str]) -> EDAResult:
     assert target_col in df.columns, "Coluna alvo não encontrada no dataset."
     y = df[target_col]
-    lines = [
-        f"Linhas: {df.shape[0]} | Colunas: {df.shape[1]}",
-        f"Tipos:\n{df.dtypes.to_string()}",
-        "\nDistribuição do alvo:\n" + y.value_counts(dropna=False).to_string(),
-    ]
+    n_rows, n_cols = df.shape
+    miss_pct = 100 * df.isna().mean().mean()
     vc = y.value_counts()
     bal = (vc.min() / vc.max()) if not vc.empty else np.nan
-    lines.append(f"Balanceamento (min/max): {bal:.3f}")
-    return EDAResult("\n".join(lines), _plot_target_balance(y, target_col), df.head(10).to_html(index=False))
+    info_html = f"""
+    <div class="eda-cards">
+      <div class="eda-card"><div class="big">{n_rows:,}</div><div class="lbl">Linhas</div></div>
+      <div class="eda-card"><div class="big">{n_cols}</div><div class="lbl">Colunas</div></div>
+      <div class="eda-card"><div class="big">{bal:.3f}</div><div class="lbl">Balanceamento (min/max)</div></div>
+    </div>
+    <div class="eda-cards">
+      <div class="eda-card"><div class="big">{miss_pct:.2f}%</div><div class="lbl">% faltantes (média)</div></div>
+      <div class="eda-card"><div class="big">{_alias_of(target_col, o2a)}</div><div class="lbl">Alvo</div></div>
+      <div class="eda-card"><div class="big">{df[target_col].nunique()}</div><div class="lbl">Classes do Alvo</div></div>
+    </div>
+    """
+    target_plot = _plot_target_balance(y, _alias_of(target_col, o2a))
+    miss_plot = _plot_missing(df, o2a)
+    corr_plot = _plot_corr(df, o2a)
+    head = df.head(10).rename(columns=o2a)
+    return EDAResult(info_html, target_plot, miss_plot, corr_plot, head.to_html(index=False))
 
-
-# ================================================================
-# Bloco 3/5 — Modelagem (Treino e Avaliação)
-# ================================================================
 @dataclass
 class TrainConfig:
     target: str
@@ -234,29 +301,26 @@ def _metrics_grid_html(m: Dict[str, float]) -> str:
 </div>
 """
 
-def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
-    # Remove identificadores comuns
+def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) -> TrainResult:
     drop_cols = [c for c in df.columns if c.lower() in KNOWN_ID_COLS]
     df = df.drop(columns=drop_cols)
 
     assert cfg.target in df.columns, "Coluna alvo inválida."
-    cols = list(set(cfg.features + [cfg.target]))
+    cols = list(set([cfg.target] + cfg.features))
     data = df[cols].dropna()
 
     y = data[cfg.target]
     X = data.drop(columns=[cfg.target])
 
-    # Tipos
     num_cols, cat_cols = _numeric_categorical_cols(data, cfg.target)
-
-    # VIF (numéricas)
     vif_html = None
     if num_cols:
         vif_df = _compute_vif(data[num_cols])
         if vif_df is not None:
+            vif_df = vif_df.rename(columns={"variavel": "variável"})
+            vif_df["variável"] = vif_df["variável"].map(lambda s: _alias_of(s, o2a))
             vif_html = vif_df.to_html(index=False)
 
-    # Pré-processamento
     numeric_transformer = Pipeline([("scaler", StandardScaler())])
     categorical_transformer = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     pre = ColumnTransformer(
@@ -265,10 +329,8 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
         remainder="drop"
     )
 
-    # Modelo
     logreg = LogisticRegression(
-        penalty=cfg.penalty, C=cfg.C, max_iter=cfg.max_iter,
-        solver="saga", random_state=RANDOM_SEED
+        penalty=cfg.penalty, C=cfg.C, max_iter=cfg.max_iter, solver="saga", random_state=RANDOM_SEED
     )
 
     steps = [("pre", pre)]
@@ -277,35 +339,44 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
     steps.append(("clf", logreg))
     pipe = ImbPipeline(steps)
 
-    # Split e treino
-    Xtr, Xte, ytr, yte = train_test_split(
-        X, y, test_size=cfg.test_size, random_state=RANDOM_SEED, stratify=y
-    )
+    Xtr, Xte, ytr, yte = train_test_split(X, y, test_size=cfg.test_size, random_state=RANDOM_SEED, stratify=y)
     pipe.fit(Xtr, ytr)
 
-    # Predições
     y_proba = pipe.predict_proba(Xte)[:, 1]
     y_pred = (y_proba >= 0.5).astype(int)
 
-    # Métricas
     metrics = _confusion_metrics(yte.values, y_pred)
     metrics["auc"] = roc_auc_score(yte, y_proba)
 
     tn, fp, fn, tp = confusion_matrix(yte, y_pred).ravel()
-    cm_df = pd.DataFrame([[tn, fp], [fn, tp]],
-                         columns=["Pred 0", "Pred 1"], index=["Real 0", "Real 1"])
+    cm_df = pd.DataFrame([[tn, fp], [fn, tp]], columns=["Pred 0", "Pred 1"], index=["Real 0", "Real 1"])
     cm_html = cm_df.to_html()
 
     roc_fig = _plot_roc(yte.values, y_proba)
     pr_fig  = _plot_pr(yte.values, y_proba)
 
-    # Nomes pós-encoding e Odds Ratio
     feat_names = []
     if num_cols:
-        feat_names += [f"num__{c}" for c in num_cols]
+        feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
     if cat_cols:
         ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
-        feat_names += [f"cat__{n}" for n in ohe.get_feature_names_out(cat_cols)]
+        feat_names += [f"cat__{n}" for n in ohe.get_feature_names_out([_alias_of(c, o2a) for c in cat_cols])]
+
+    # Para manter nomes legíveis, reconstruo os nomes pós-encoding usando aliases originais:
+    feat_names = []
+    if num_cols:
+        feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
+    if cat_cols:
+        ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
+        onames = list(ohe.get_feature_names_out(cat_cols))
+        # substitui prefixos originais por alias (ex.: Geography_Germany -> País/Região_Germany)
+        pretty = []
+        for n in onames:
+            base = n.split("_")[0]  # coluna original
+            suffix = "_".join(n.split("_")[1:])
+            pretty.append(f"cat__{_alias_of(base, o2a)}_{suffix}")
+        feat_names += pretty
+
     coefs = pipe.named_steps["clf"].coef_.ravel()
     odds_df = _odds_ratio_df(feat_names, coefs)
     odds_html = odds_df.to_html(index=False)
@@ -324,10 +395,6 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig) -> TrainResult:
         feature_names=feat_names,
     )
 
-
-# ================================================================
-# Bloco 4/5 — Saídas e Relatório
-# ================================================================
 def format_metrics(m: Dict[str, float]) -> str:
     return "\n".join([
         f"AUC: {m.get('auc', float('nan')):.4f}",
@@ -338,11 +405,11 @@ def format_metrics(m: Dict[str, float]) -> str:
         f"F1-score: {m.get('f1', float('nan')):.4f}",
     ])
 
-def make_report_summary(cfg: TrainConfig, tr: TrainResult) -> str:
+def make_report_summary(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, str]) -> str:
     lines = [
         "# Sumário do Modelo — Regressão Logística (Churn)\n",
-        f"Alvo: {cfg.target}",
-        f"Features ({len(cfg.features)}): {', '.join(cfg.features)}",
+        f"Alvo: {_alias_of(cfg.target, o2a)}",
+        f"Features ({len(cfg.features)}): {', '.join([_alias_of(x, o2a) for x in cfg.features])}",
         f"Penalidade: {cfg.penalty} | C: {cfg.C} | SMOTE: {cfg.use_smote} | Test size: {cfg.test_size}",
         "\n## Métricas",
         format_metrics(tr.metrics),
@@ -356,9 +423,8 @@ def make_report_summary(cfg: TrainConfig, tr: TrainResult) -> str:
         lines.append("(Falha ao ler a tabela de odds para sumarização.)")
     return "\n".join(lines)
 
-
 # ================================================================
-# Bloco 5/5 — Interface (Gradio)
+# Bloco 4/5 — Interface (Gradio)
 # ================================================================
 with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
     # Logos + Cabeçalho
@@ -369,27 +435,33 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             gr.Image(value=ASSETS["ppca_logo"], show_download_button=False, interactive=False, label="", height=60)
         gr.Markdown(HEADER_MD)
 
+    # ------------ DADOS & EDA ------------
     with gr.Tab("📥 Dados & EDA"):
         with gr.Row():
             in_file = gr.File(label="CSV de entrada", file_types=[".csv"], file_count="single")
         with gr.Row():
             load_btn = gr.Button("Carregar & Detectar Colunas")
             load_sample_btn = gr.Button("Carregar dataset de exemplo")
-            update_all_btn = gr.Button("🔄 Atualizar Todos os Gráficos")
+            update_all_btn = gr.Button("🔄 Atualizar Tudo (EDA + Modelo)")
             clear_btn = gr.Button("🧹 Limpar")
         with gr.Row():
-            cols_out = gr.JSON(label="Colunas Detectadas (tipo)")
+            cols_out = gr.JSON(label="Dicionário de Colunas (origem → apelido)")
         with gr.Row():
             target_dd = gr.Dropdown(label="Coluna Alvo (binária)", choices=[], multiselect=False)
         with gr.Row():
             feats_dd = gr.Dropdown(label="Features (X)", choices=[], multiselect=True)
+
         with gr.Row():
-            eda_info = gr.Textbox(label="Resumo EDA", lines=12)
+            eda_info_html = gr.HTML(label="Resumo EDA (cartões)")
         with gr.Row():
             eda_plot = gr.Plot(label="Distribuição do Alvo")
+            miss_plot = gr.Plot(label="Faltantes (%) por coluna")
         with gr.Row():
-            head_html = gr.HTML(label="Prévia do Dataset (head)")
+            corr_plot = gr.Plot(label="Mapa de Correlação (numéricas)")
+        with gr.Row():
+            head_html = gr.HTML(label="Prévia do Dataset (10 primeiras linhas)")
 
+    # ------------ TREINO & AVALIAÇÃO ------------
     with gr.Tab("⚙️ Treino & Avaliação"):
         with gr.Row():
             penalty = gr.Radio(["l1", "l2"], value="l2", label="Penalidade")
@@ -399,8 +471,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         with gr.Row():
             train_btn = gr.Button("Treinar Modelo")
             refresh_btn = gr.Button("🔄 Atualizar Métricas & Gráficos")
-
-        # Nova apresentação:
         with gr.Row():
             metrics_grid_html = gr.HTML(label="Métricas (grade)")
         with gr.Row():
@@ -417,164 +487,168 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         with gr.Row():
             report_box = gr.Textbox(label="Resumo para Relatório (copiar/colar)", lines=14)
 
-    # ---- Estado
+    # ---- Estado ----
     state_df = gr.State(None)
+    state_o2a = gr.State({})
+    state_a2o = gr.State({})
 
-    # ---- Callbacks
+    # ---- Callbacks ----
     def cb_load(file_obj):
         if file_obj is None:
-            raise gr.Error("Envie um CSV para continuar.")
+            raise gr.Error("Envie um CSV.")
         df = pd.read_csv(file_obj.name)
-        dtypes = df.dtypes
-        cols_info = {c: str(dtypes[c]) for c in df.columns}
+        o2a, a2o = _build_alias_maps(list(df.columns))
+        # preset
         preset = detect_churn_preset(df)
-        if preset is not None:
+        if preset:
             target, feats = preset
-            tgt_update = gr.update(choices=list(df.columns), value=target)
-            feats_update = gr.update(choices=[c for c in df.columns if c != target], value=feats)
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
+                             value=_apply_alias_list(feats, o2a))
         else:
-            tgt_update = gr.update(choices=list(df.columns))
-            feats_update = gr.update(choices=[c for c in df.columns if c != list(df.columns)[0]])
-        return df, cols_info, tgt_update, feats_update
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns], o2a))
+        dic = {c: o2a[c] for c in df.columns}
+        return df, o2a, a2o, dic, tgt, feat
 
     def cb_load_sample():
         path = "data/Churn_Modelling.csv"
         if not os.path.exists(path):
             raise gr.Error("Arquivo de exemplo não encontrado em data/Churn_Modelling.csv")
         df = pd.read_csv(path)
-        dtypes = df.dtypes
-        cols_info = {c: str(dtypes[c]) for c in df.columns}
+        o2a, a2o = _build_alias_maps(list(df.columns))
         preset = detect_churn_preset(df)
-        if preset is not None:
+        if preset:
             target, feats = preset
-            tgt_update = gr.update(choices=list(df.columns), value=target)
-            feats_update = gr.update(choices=[c for c in df.columns if c != target], value=feats)
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
+                             value=_apply_alias_list(feats, o2a))
         else:
-            tgt_update = gr.update(choices=list(df.columns))
-            feats_update = gr.update(choices=[c for c in df.columns if c != list(df.columns)[0]])
-        return df, cols_info, tgt_update, feats_update
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns], o2a))
+        dic = {c: o2a[c] for c in df.columns}
+        return df, o2a, a2o, dic, tgt, feat
 
-    def cb_eda(df, target):
+    def cb_eda(df, o2a, a2o, target_alias):
         if df is None:
             raise gr.Error("Carregue o dataset primeiro.")
-        if not target:
+        if not target_alias:
             raise gr.Error("Selecione a coluna alvo.")
-        res = run_eda(df.copy(), target)
-        return res.info, res.target_plot, res.head_html
+        target = _orig_of(target_alias, a2o)
+        res = run_eda(df.copy(), target, o2a)
+        return res.info_html, res.target_plot, res.miss_plot, res.corr_plot, res.head_html
 
-    def cb_train(df, target, feats, penalty, C, test_size, use_smote):
+    def cb_train(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote):
         if df is None:
             raise gr.Error("Carregue o dataset primeiro.")
-        if not target or not feats:
+        if not target_alias or not feats_alias:
             raise gr.Error("Selecione alvo e pelo menos uma feature.")
+        target = _orig_of(target_alias, a2o)
+        feats = [_orig_of(f, a2o) for f in feats_alias]
         cfg = TrainConfig(target=target, features=feats, penalty=penalty, C=float(C),
                           test_size=float(test_size), use_smote=bool(use_smote))
-        tr = train_and_evaluate(df.copy(), cfg)
+        tr = train_and_evaluate(df.copy(), cfg, o2a)
         return (
-            tr.metrics_grid_html,
-            tr.roc_fig,
-            tr.pr_fig,
-            tr.cmatrix_html,
-            tr.topfeat_fig,
+            tr.metrics_grid_html, tr.roc_fig, tr.pr_fig, tr.cmatrix_html, tr.topfeat_fig,
             tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>",
-            tr.odds_table_html,
-            format_metrics(tr.metrics),
-            make_report_summary(cfg, tr),
+            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary(cfg, tr, o2a),
         )
 
-    # Ações
-    load_btn.click(cb_load, inputs=[in_file], outputs=[state_df, cols_out, target_dd, feats_dd])
-    load_sample_btn.click(cb_load_sample, inputs=[], outputs=[state_df, cols_out, target_dd, feats_dd])
+    # Bind
+    load_btn.click(cb_load, inputs=[in_file],
+                   outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd])
+    load_sample_btn.click(cb_load_sample, inputs=[],
+                          outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd])
 
-    def cb_update_all(df, target, feats, penalty, C, test_size, use_smote):
-        info, plot, head = cb_eda(df, target)
+    # Atualizar tudo
+    def cb_update_all(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote):
+        info, tplot, mplot, cplot, head = cb_eda(df, o2a, a2o, target_alias)
         (mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep) = cb_train(
-            df, target, feats, penalty, C, test_size, use_smote
+            df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote
         )
-        return info, plot, head, mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep
+        return info, tplot, mplot, cplot, head, mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep
 
     update_all_btn.click(
         cb_update_all,
-        inputs=[state_df, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[eda_info, eda_plot, head_html, metrics_grid_html, roc_plot, pr_plot, cm_html,
-                 topfeat_plot, vif_html, odds_html, metrics_box, report_box]
+        inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
+        outputs=[eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
+                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
     )
 
-    refresh_btn.click(
-        cb_train,
-        inputs=[state_df, target_dd, feats_dd, penalty, C, test_size, smote_chk],
+    # Só EDA
+    # (não exposto como botão; já coberto em update_all e load)
+
+    # Treino
+    train_btn.click(cb_train,
+        inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
+        outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
+    )
+
+    refresh_btn.click(cb_train,
+        inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
         outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
     )
 
     def cb_clear():
-        return (
-            None,  # state_df
-            gr.update(value={}),  # cols_out
-            gr.update(choices=[], value=None),  # target_dd
-            gr.update(choices=[], value=[]),    # feats_dd
-            "",  # eda_info
-            None,  # eda_plot
-            "",   # head_html
-            "",   # metrics_grid_html
-            None,  # roc_plot
-            None,  # pr_plot
-            "",    # cm_html
-            None,  # topfeat_plot
-            "",    # vif_html
-            "",    # odds_html
-            "",    # metrics_box
-            ""     # report_box
-        )
-
-    clear_btn.click(
-        cb_clear,
-        inputs=[],
-        outputs=[state_df, cols_out, target_dd, feats_dd, eda_info, eda_plot, head_html,
-                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html,
-                 odds_html, metrics_box, report_box]
-    )
+        return (None, {}, {}, {},  # states e cols_out
+                gr.update(choices=[], value=None), gr.update(choices=[], value=[]),
+                "", None, None, None, "",  # EDA
+                "", None, None, "", None, "", "", ""  # Train
+                )
+    clear_btn.click(cb_clear, inputs=[], outputs=[
+        state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd,
+        eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
+        metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot,
+        vif_html, odds_html, metrics_box, report_box
+    ])
 
     # Rodapé
     gr.Markdown(FOOTER_MD)
 
-    # ---- Auto-load na abertura do Space (se data/Churn_Modelling.csv existir) ----
+    # ---- Auto-load ao iniciar (se existir data/Churn_Modelling.csv) ----
     def cb_autoload():
         path = "data/Churn_Modelling.csv"
         if not os.path.exists(path):
-            # Não faz nada se não existir
-            return (None, {}, gr.update(choices=[]), gr.update(choices=[]),
-                    "", None, "", "", None, None, "", None, "", "", "")
-        # carrega e prepara
+            return (None, {}, {}, {}, gr.update(choices=[]), gr.update(choices=[]),
+                    "", None, None, None, "",
+                    "", None, None, "", None, "", "", "")
         df = pd.read_csv(path)
-        cols_info = {c: str(df.dtypes[c]) for c in df.columns}
+        o2a, a2o = _build_alias_maps(list(df.columns))
+        dic = {c: o2a[c] for c in df.columns}
         preset = detect_churn_preset(df)
         if preset is None:
-            # sem preset, só preenche colunas
-            return (df, cols_info, gr.update(choices=list(df.columns)),
-                    gr.update(choices=list(df.columns)), "", None, "", "", None, None, "", None, "", "", "")
+            return (df, o2a, a2o, dic, gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
+                    gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
+                    "", None, None, None, "",
+                    "", None, None, "", None, "", "", "")
         target, feats = preset
-        # roda EDA + Treino direto
-        res = run_eda(df.copy(), target)
+        # EDA
+        eda = run_eda(df.copy(), target, o2a)
+        # Treino padrão
         cfg = TrainConfig(target=target, features=feats)
-        tr  = train_and_evaluate(df.copy(), cfg)
+        tr  = train_and_evaluate(df.copy(), cfg, o2a)
         return (
-            df, cols_info,
-            gr.update(choices=list(df.columns), value=target),
-            gr.update(choices=[c for c in df.columns if c != target], value=feats),
-            res.info, res.target_plot, res.head_html,
+            df, o2a, a2o, dic,
+            gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a)),
+            gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
+                      value=_apply_alias_list(feats, o2a)),
+            eda.info_html, eda.target_plot, eda.miss_plot, eda.corr_plot, eda.head_html,
             tr.metrics_grid_html, tr.roc_fig, tr.pr_fig, tr.cmatrix_html, tr.topfeat_fig,
             tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>",
-            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary(cfg, tr)
+            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary(cfg, tr, o2a)
         )
 
     demo.load(
         cb_autoload,
         inputs=None,
-        outputs=[state_df, cols_out, target_dd, feats_dd, eda_info, eda_plot, head_html,
-                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html,
-                 odds_html, metrics_box, report_box]
+        outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd,
+                 eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
+                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot,
+                 vif_html, odds_html, metrics_box, report_box]
     )
 
-# ---- Execução no HF Spaces ----
+# ================================================================
+# Bloco 5/5 — Execução no HF Spaces
+# ================================================================
 if __name__ == "__main__":
     demo.queue().launch(server_name="0.0.0.0", server_port=7860)
