@@ -3,15 +3,14 @@
 Retenção de Clientes (Churn) — Regressão Logística | PPCA/UnB
 
 - DADOS & EDA enriquecidos (cartões, faltantes, correlação, prévia)
-- Apelidos PT-BR para colunas na UI (treino usa nomes originais)
+- Tradução PT-BR para colunas na UI (treino usa nomes originais)
 - Auto-carrega data/Churn_Modelling.csv e já roda EDA + Treino
-- Relatório em HTML com botão de download
 - Verificação de linearidade do logit: gráfico "log-odds por decis" (por variável numérica)
-- Correção: nomes pós-OneHot usam colunas ORIGINAIS no get_feature_names_out
+
 """
 
 # ================================================================
-# Bloco 1/5 — Imports, Config, Seed, Cabeçalho e CSS
+# Bloco 1/5 — Imports, Config, Cabeçalho e CSS
 # ================================================================
 import os, warnings
 from dataclasses import dataclass
@@ -47,7 +46,6 @@ warnings.filterwarnings("ignore")
 RANDOM_SEED = 42
 np.random.seed(RANDOM_SEED)
 
-# ===== Cabeçalho/rodapé =====
 AUTHOR_NAME = "Luiz Alexandre Rodrigues Silva"
 ASSETS = {"top_logo": "assets/MARCADOR.png", "ppca_logo": "assets/logo_ppca.png"}
 
@@ -86,7 +84,7 @@ CUSTOM_CSS = """
 """
 
 # ================================================================
-# Bloco 2/5 — Aliases PT-BR, Helpers de EDA & Modelagem
+# Bloco 2/5 — Aliases, utilitários e EDA
 # ================================================================
 ALIASES_PT_ORIGLOW = {
     "rownumber": "Linha",
@@ -105,10 +103,12 @@ ALIASES_PT_ORIGLOW = {
     "exited": "Churn (Saiu)",
 }
 
+KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
+
 def _build_alias_maps(cols: List[str]) -> Tuple[Dict[str, str], Dict[str, str]]:
     o2a, a2o = {}, {}
     for c in cols:
-        alias = ALIASES_PT_ORIGLOW.get(c.lower(), None)
+        alias = ALIASES_PT_ORIGLOW.get(c.lower())
         if alias is None:
             alias = c.strip().replace("_", " ").replace("-", " ").title()
         o2a[c] = alias
@@ -124,9 +124,14 @@ def _alias_of(name: str, o2a: Dict[str, str]) -> str:
 def _orig_of(name: str, a2o: Dict[str, str]) -> str:
     return a2o.get(name, name)
 
-KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
+def _numeric_categorical_cols(df: pd.DataFrame, target: str) -> Tuple[List[str], List[str]]:
+    num_cols, cat_cols = [], []
+    for c in df.columns:
+        if c == target:
+            continue
+        (num_cols if pd.api.types.is_numeric_dtype(df[c]) else cat_cols).append(c)
+    return num_cols, cat_cols
 
-# ---- Plots auxiliares ----
 def _plot_roc(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     fpr, tpr, _ = roc_curve(y_true, y_proba)
     auc = roc_auc_score(y_true, y_proba)
@@ -148,16 +153,6 @@ def _plot_pr(y_true: np.ndarray, y_proba: np.ndarray) -> plt.Figure:
     plt.ylabel("Precisão")
     plt.title("Curva Precisão × Recall (PR)")
     plt.legend(loc="lower left")
-    plt.tight_layout()
-    return fig
-
-def _plot_target_balance(y: pd.Series, target_alias: str) -> plt.Figure:
-    vc = y.value_counts().sort_index()
-    fig = plt.figure(figsize=(5, 4))
-    vc.plot(kind="bar")
-    plt.title(f"Distribuição do alvo: {target_alias}")
-    plt.xlabel("Classe")
-    plt.ylabel("Contagem")
     plt.tight_layout()
     return fig
 
@@ -190,6 +185,16 @@ def _plot_corr(df: pd.DataFrame, o2a: Dict[str, str]) -> plt.Figure:
     plt.tight_layout()
     return fig
 
+def _plot_target_balance(y: pd.Series, target_alias: str) -> plt.Figure:
+    vc = y.value_counts().sort_index()
+    fig = plt.figure(figsize=(5, 4))
+    vc.plot(kind="bar")
+    plt.title(f"Distribuição do alvo: {target_alias}")
+    plt.xlabel("Classe")
+    plt.ylabel("Contagem")
+    plt.tight_layout()
+    return fig
+
 def _plot_top_features_bar(odds_df: pd.DataFrame, topn: int = 10) -> plt.Figure:
     top = odds_df.copy()
     top["|coef|"] = top["coef"].abs()
@@ -202,40 +207,27 @@ def _plot_top_features_bar(odds_df: pd.DataFrame, topn: int = 10) -> plt.Figure:
     plt.tight_layout()
     return fig
 
-# ---- Log-odds por decis (linearidade do logit) ----
 def _plot_logodds_deciles(df: pd.DataFrame, feature: str, target: str, o2a: Dict[str, str]) -> plt.Figure:
-    """Binna em decis, calcula p=mean(y==1) e logit=log(p/(1-p)) por faixa."""
-    s = df[feature]
-    y = df[target]
-    # remover NaNs
+    s = df[feature]; y = df[target]
     m = s.notna() & y.notna()
     s = s[m]; y = y[m]
-    # precisa de variância
     if s.nunique(dropna=True) < 3:
         fig = plt.figure(figsize=(5.5, 3.5))
         plt.text(0.5, 0.5, f"'{_alias_of(feature, o2a)}' sem variação suficiente",
                  ha="center", va="center")
         plt.axis("off")
         return fig
-    # decis (quantis)
     try:
         bins = pd.qcut(s, q=10, duplicates="drop")
     except Exception:
-        bins = pd.qcut(s.rank(method="first"), q=10)  # fallback
-    dfb = pd.DataFrame({"bin": bins, "y": y})
-    g = dfb.groupby("bin")["y"].mean().reset_index()
-    # corrige extremos 0/1
+        bins = pd.qcut(s.rank(method="first"), q=10)
+    g = pd.DataFrame({"bin": bins, "y": y}).groupby("bin")["y"].mean().reset_index()
     eps = 1e-6
     p = g["y"].clip(eps, 1 - eps).values
     logit = np.log(p / (1 - p))
-    # eixo x como centro do bin (média)
-    centers = df.groupby(bins)["bin"].apply(lambda x: x) if False else None
-    # usa a média do valor em cada bin para o eixo x
     x_cent = pd.DataFrame({"s": s, "bin": bins}).groupby("bin")["s"].mean().values
-
     fig = plt.figure(figsize=(6, 4))
     plt.plot(x_cent, logit, marker="o", linestyle="-", label="log-odds por decis")
-    # tendência linear
     if len(x_cent) >= 2:
         coeffs = np.polyfit(x_cent, logit, deg=1)
         xr = np.linspace(np.min(x_cent), np.max(x_cent), 100)
@@ -247,30 +239,6 @@ def _plot_logodds_deciles(df: pd.DataFrame, feature: str, target: str, o2a: Dict
     plt.tight_layout()
     return fig
 
-def _confusion_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
-    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
-    acc = accuracy_score(y_true, y_pred)
-    prec = precision_score(y_true, y_pred, zero_division=0)
-    rec = recall_score(y_true, y_pred)
-    f1 = f1_score(y_true, y_pred)
-    spec = tn / (tn + fp) if (tn + fp) > 0 else float("nan")
-    return {"acuracia": acc, "precisao": prec, "sensibilidade": rec, "especificidade": spec, "f1": f1}
-
-def _odds_ratio_df(feature_names: List[str], coefs: np.ndarray) -> pd.DataFrame:
-    df = pd.DataFrame({"variavel": feature_names, "coef": coefs})
-    df["odds_ratio"] = np.exp(df["coef"])
-    df["importancia_abs"] = df["coef"].abs()
-    df = df.sort_values("importancia_abs", ascending=False).reset_index(drop=True)
-    return df[["variavel", "coef", "odds_ratio"]]
-
-def _numeric_categorical_cols(df: pd.DataFrame, target: str) -> Tuple[List[str], List[str]]:
-    num_cols, cat_cols = [], []
-    for c in df.columns:
-        if c == target:
-            continue
-        (num_cols if pd.api.types.is_numeric_dtype(df[c]) else cat_cols).append(c)
-    return num_cols, cat_cols
-
 def _compute_vif(df_num: pd.DataFrame) -> Optional[pd.DataFrame]:
     if df_num.empty or df_num.shape[1] < 2:
         return None
@@ -280,16 +248,8 @@ def _compute_vif(df_num: pd.DataFrame) -> Optional[pd.DataFrame]:
         out.append({"variavel": X.columns[i], "VIF": float(variance_inflation_factor(X.values, i))})
     return pd.DataFrame(out).sort_values("VIF", ascending=False)
 
-def detect_churn_preset(df: pd.DataFrame) -> Optional[Tuple[str, List[str]]]:
-    cols_lower = {c.lower() for c in df.columns}
-    if "exited" in cols_lower:
-        target = [c for c in df.columns if c.lower() == "exited"][0]
-        feats = [c for c in df.columns if c.lower() not in KNOWN_ID_COLS and c.lower() != "exited"]
-        return target, feats
-    return None
-
 # ================================================================
-# Bloco 3/5 — EDA & Treino (com aliases)
+# Bloco 3/5 — EDA & Treino
 # ================================================================
 @dataclass
 class EDAResult:
@@ -300,7 +260,6 @@ class EDAResult:
     head_html: str
 
 def run_eda(df: pd.DataFrame, target_col: str, o2a: Dict[str, str]) -> EDAResult:
-    assert target_col in df.columns, "Coluna alvo não encontrada no dataset."
     y = df[target_col]
     n_rows, n_cols = df.shape
     miss_pct = 100 * df.isna().mean().mean()
@@ -339,14 +298,13 @@ class TrainResult:
     metrics: Dict[str, float]
     metrics_grid_html: str
     odds_table_html: str
-    odds_df: pd.DataFrame            
+    odds_df: pd.DataFrame
     vif_html: Optional[str]
     roc_fig: plt.Figure
     pr_fig: plt.Figure
     topfeat_fig: plt.Figure
     cmatrix_html: str
     feature_names: List[str]
-
 
 def _metrics_grid_html(m: Dict[str, float]) -> str:
     return f"""
@@ -360,31 +318,40 @@ def _metrics_grid_html(m: Dict[str, float]) -> str:
 </div>
 """
 
+def _confusion_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
+    tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
+    acc = accuracy_score(y_true, y_pred)
+    prec = precision_score(y_true, y_pred, zero_division=0)
+    rec = recall_score(y_true, y_pred)
+    f1 = f1_score(y_true, y_pred)
+    spec = tn / (tn + fp) if (tn + fp) > 0 else float("nan")
+    return {"acuracia": acc, "precisao": prec, "sensibilidade": rec, "especificidade": spec, "f1": f1}
+
+def _odds_ratio_df(feature_names: List[str], coefs: np.ndarray) -> pd.DataFrame:
+    df = pd.DataFrame({"variavel": feature_names, "coef": coefs})
+    df["odds_ratio"] = np.exp(df["coef"])
+    return df[["variavel", "coef", "odds_ratio"]]
+
 def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) -> TrainResult:
+    # remove colunas ID conhecidas do X
     drop_cols = [c for c in df.columns if c.lower() in KNOWN_ID_COLS]
     df = df.drop(columns=drop_cols)
 
-    assert cfg.target in df.columns, "Coluna alvo inválida."
-    cols = list(set([cfg.target] + cfg.features))
-    data = df[cols].dropna()
+    y = df[cfg.target]
+    X = df[cfg.features]
 
-    y = data[cfg.target]
-    X = data.drop(columns=[cfg.target])
-
-    num_cols, cat_cols = _numeric_categorical_cols(data, cfg.target)
+    num_cols, cat_cols = _numeric_categorical_cols(pd.concat([X, y], axis=1), cfg.target)
     vif_html = None
     if num_cols:
-        vif_df = _compute_vif(data[num_cols])
+        vif_df = _compute_vif(X[num_cols])
         if vif_df is not None:
             vif_df = vif_df.rename(columns={"variavel": "variável"})
             vif_df["variável"] = vif_df["variável"].map(lambda s: _alias_of(s, o2a))
             vif_html = vif_df.to_html(index=False)
 
-    numeric_transformer = Pipeline([("scaler", StandardScaler())])
-    categorical_transformer = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     pre = ColumnTransformer(
-        [("num", numeric_transformer, num_cols),
-         ("cat", categorical_transformer, cat_cols)],
+        [("num", StandardScaler(), num_cols),
+         ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cat_cols)],
         remainder="drop"
     )
 
@@ -407,20 +374,13 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
     metrics = _confusion_metrics(yte.values, y_pred)
     metrics["auc"] = roc_auc_score(yte, y_proba)
 
-    tn, fp, fn, tp = confusion_matrix(yte, y_pred).ravel()
-    cm_df = pd.DataFrame([[tn, fp], [fn, tp]], columns=["Pred 0", "Pred 1"], index=["Real 0", "Real 1"])
-    cm_html = cm_df.to_html()
-
-    roc_fig = _plot_roc(yte.values, y_proba)
-    pr_fig  = _plot_pr(yte.values, y_proba)
-
-    # ----- Nomes pós-encoding e Odds Ratio (usar originais no OHE) -----
+    # nomes das features pós-encoding
     feat_names = []
     if num_cols:
         feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
     if cat_cols:
         ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
-        onames = list(ohe.get_feature_names_out(cat_cols))  # usa nomes ORIGINAIS
+        onames = list(ohe.get_feature_names_out(cat_cols))  # usa originais!
         pretty = []
         for n in onames:
             base = n.split("_")[0]
@@ -432,13 +392,17 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
     odds_df = _odds_ratio_df(feat_names, coefs)
     odds_html = odds_df.to_html(index=False)
 
-    topfeat_fig = _plot_top_features_bar(odds_df, topn=10)
+    roc_fig = _plot_roc(yte.values, y_proba)
+    pr_fig  = _plot_pr(yte.values, y_proba)
+    topfeat_fig = _plot_top_features_bar(odds_df)
+    cm_html = pd.DataFrame(confusion_matrix(yte, y_pred),
+                           columns=["Pred 0", "Pred 1"], index=["Real 0", "Real 1"]).to_html()
 
     return TrainResult(
         metrics=metrics,
         metrics_grid_html=_metrics_grid_html(metrics),
         odds_table_html=odds_html,
-        odds_df=odds_df,                 
+        odds_df=odds_df,
         vif_html=vif_html,
         roc_fig=roc_fig,
         pr_fig=pr_fig,
@@ -447,7 +411,9 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
         feature_names=feat_names,
     )
 
-
+# ================================================================
+# Bloco 4/5 — Relatório HTML (sem checklist/download)
+# ================================================================
 def format_metrics(m: Dict[str, float]) -> str:
     return "\n".join([
         f"AUC: {m.get('auc', float('nan')):.4f}",
@@ -458,21 +424,16 @@ def format_metrics(m: Dict[str, float]) -> str:
         f"F1-score: {m.get('f1', float('nan')):.4f}",
     ])
 
-# ---- Relatório HTML
 def make_report_summary_html(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, str]) -> str:
-    # Top 10 por |coef|
     try:
         top = tr.odds_df.copy()
         top["|coef|"] = top["coef"].abs()
         top = top.sort_values("|coef|", ascending=False).head(10)
         top_html = top[["variavel", "coef", "odds_ratio"]].to_html(index=False)
-        top_note = ""
     except Exception:
-        top_html = ""
-        top_note = "<i>(Não foi possível gerar a tabela TOP 10.)</i>"
+        top_html = "<i>(Não foi possível gerar a tabela TOP 10.)</i>"
 
     feats_str = ", ".join([_alias_of(x, o2a) for x in cfg.features])
-
     return f"""
     <h2 style="margin-top:0">Relatório — Regressão Logística (Churn)</h2>
 
@@ -484,38 +445,15 @@ def make_report_summary_html(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, s
     </ul>
 
     <h3>Métricas</h3>
-    <div class="metrics-grid">
-      <div class="metric-card"><div class="big">{tr.metrics.get('auc', float('nan')):.3f}</div><div class="lbl">AUC</div></div>
-      <div class="metric-card"><div class="big">{tr.metrics.get('acuracia', float('nan')):.3f}</div><div class="lbl">Acurácia</div></div>
-      <div class="metric-card"><div class="big">{tr.metrics.get('precisao', float('nan')):.3f}</div><div class="lbl">Precisão</div></div>
-      <div class="metric-card"><div class="big">{tr.metrics.get('sensibilidade', float('nan')):.3f}</div><div class="lbl">Recall</div></div>
-      <div class="metric-card"><div class="big">{tr.metrics.get('especificidade', float('nan')):.3f}</div><div class="lbl">Especificidade</div></div>
-      <div class="metric-card"><div class="big">{tr.metrics.get('f1', float('nan')):.3f}</div><div class="lbl">F1-score</div></div>
-    </div>
+    {tr.metrics_grid_html}
 
     <h3>Interpretação (Coeficientes & Odds Ratio)</h3>
-    <p>Coeficientes positivos aumentam o log-odds de churn (OR &gt; 1); negativos reduzem (OR &lt; 1).
-    Abaixo, as 10 variáveis com maior |coef|:</p>
+    <p>Coeficientes positivos aumentam o log-odds de churn (OR &gt; 1); negativos reduzem (OR &lt; 1). Abaixo, as 10 variáveis com maior |coef|:</p>
     {top_html}
-    {top_note}
-    """
-
-
-    <h3>Checklist — Itens da Tarefa 5</h3>
-    <ul>
-      <li><b>(a) Regressão Logística + interpretação:</b> OK</li>
-      <li><b>(b) Pressupostos:</b> desbalanceamento (gráfico + SMOTE), VIF (multicolinearidade) e <i>linearidade do logit</i> (gráfico de log-odds por decis na aba Dados & EDA).</li>
-      <li><b>(c) Importância:</b> ranking por |coef| + tabela de OR (Top 10).</li>
-      <li><b>(d) Avaliação:</b> AUC/ROC, Precisão, Recall, Especificidade, F1, Matriz de confusão e Curva PR.</li>
-    </ul>
-
-    <h4>Observação</h4>
-    <p>Se a linearidade do logit em alguma contínua estiver pobre, considerar <b>splines</b>,
-    <b>transformações</b> ou <b>binning supervisionado</b>.</p>
     """
 
 # ================================================================
-# Bloco 4/5 — Interface (Gradio)
+# Bloco 5/5 — Interface Gradio
 # ================================================================
 with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as demo:
     # Logos + Cabeçalho
@@ -587,7 +525,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             metrics_box = gr.Textbox(label="Métricas (texto)", lines=10)
         with gr.Row():
             report_html = gr.HTML(label="Relatório (HTML)")
-    
 
     # ---- Estado ----
     state_df = gr.State(None)
@@ -596,7 +533,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
 
     # ---- Callbacks ----
     def _num_choices(df, target, o2a):
-        """lista de aliases para variáveis numéricas (exceto alvo)"""
         if df is None or target not in df.columns:
             return []
         cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
@@ -607,18 +543,16 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             raise gr.Error("Envie um CSV.")
         df = pd.read_csv(file_obj.name)
         o2a, a2o = _build_alias_maps(list(df.columns))
-        preset = detect_churn_preset(df)
-        if preset:
-            target, feats = preset
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
-                             value=_apply_alias_list(feats, o2a))
+        # escolhe alvo e features
+        if "Exited" in df.columns:
+            target = "Exited"
         else:
             target = list(df.columns)[-1]
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a))
+        feats = [c for c in df.columns if c != target and c.lower() not in KNOWN_ID_COLS]
+        tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+        feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
+                         value=_apply_alias_list(feats, o2a))
         dic = {c: o2a[c] for c in df.columns}
-        # atualiza dropdown de linearidade
         num_choices = _num_choices(df, target, o2a)
         first_num = num_choices[0] if num_choices else None
         return df, o2a, a2o, dic, tgt, feat, gr.update(choices=num_choices, value=first_num)
@@ -629,16 +563,11 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             raise gr.Error("Arquivo de exemplo não encontrado em data/Churn_Modelling.csv")
         df = pd.read_csv(path)
         o2a, a2o = _build_alias_maps(list(df.columns))
-        preset = detect_churn_preset(df)
-        if preset:
-            target, feats = preset
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
-                             value=_apply_alias_list(feats, o2a))
-        else:
-            target = list(df.columns)[-1]
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a))
+        target = "Exited" if "Exited" in df.columns else list(df.columns)[-1]
+        feats = [c for c in df.columns if c != target and c.lower() not in KNOWN_ID_COLS]
+        tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+        feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
+                         value=_apply_alias_list(feats, o2a))
         dic = {c: o2a[c] for c in df.columns}
         num_choices = _num_choices(df, target, o2a)
         first_num = num_choices[0] if num_choices else None
@@ -667,18 +596,15 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         num_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
         if not num_cols:
             return None
-        # figura alta com subplots empilhados
         n = len(num_cols)
         fig = plt.figure(figsize=(7, max(2.5 * n, 3)))
         for i, c in enumerate(num_cols, 1):
             ax = fig.add_subplot(n, 1, i)
-            # monta dados de log-odds por decis
             s = df[c]; y = df[target]
             m = s.notna() & y.notna()
             s = s[m]; y = y[m]
             if s.nunique(dropna=True) < 3:
-                ax.text(0.5, 0.5, f"'{_alias_of(c, o2a)}' sem variação",
-                        ha="center", va="center")
+                ax.text(0.5, 0.5, f"'{_alias_of(c, o2a)}' sem variação", ha="center", va="center")
                 ax.axis("off"); continue
             try:
                 bins = pd.qcut(s, q=10, duplicates="drop")
@@ -694,8 +620,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
                 coeffs = np.polyfit(x_cent, logit, deg=1)
                 xr = np.linspace(np.min(x_cent), np.max(x_cent), 100)
                 ax.plot(xr, coeffs[0] * xr + coeffs[1], linestyle="--")
-            ax.set_ylabel("log-odds")
-            ax.set_xlabel(_alias_of(c, o2a))
+            ax.set_ylabel("log-odds"); ax.set_xlabel(_alias_of(c, o2a))
             ax.set_title(f"Log-odds por decis — {_alias_of(c, o2a)}")
         fig.tight_layout()
         return fig
@@ -722,13 +647,9 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     load_sample_btn.click(cb_load_sample, inputs=[],
                           outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd])
 
-    # EDA
     def cb_update_all(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote, var_alias):
-        # EDA
         info, tplot, mplot, cplot, head = cb_eda(df, o2a, a2o, target_alias)
-        # Log-odds single (se houver)
         single_fig = cb_logodds_single(df, o2a, a2o, target_alias, var_alias)
-        # Treino
         (mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep) = cb_train(
             df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote
         )
@@ -741,7 +662,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
                  metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
 
-    # Log-odds (single e all)
     numvar_dd.change(cb_logodds_single,
         inputs=[state_df, state_o2a, state_a2o, target_dd, numvar_dd],
         outputs=[logodds_plot]
@@ -751,7 +671,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         outputs=[logodds_all_plot]
     )
 
-    # Treino
     train_btn.click(cb_train,
         inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
         outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
@@ -762,14 +681,12 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
 
-
+    # Limpar
     def cb_clear():
-        return (None, {}, {}, {},  # states e cols_out
+        return (None, {}, {}, {},
                 gr.update(choices=[], value=None), gr.update(choices=[], value=[]), gr.update(choices=[], value=None),
-                "", None, None, None, None,  # EDA resumos + logodds single
-                "",  # head
-                "", None, None, "", None, "", "", ""  # Train/Report
-                )
+                "", None, None, None, None, "",
+                "", None, None, "", None, "", "", "")
     clear_btn.click(cb_clear, inputs=[], outputs=[
         state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd,
         eda_info_html, eda_plot, miss_plot, corr_plot, logodds_plot,
@@ -790,20 +707,12 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         df = pd.read_csv(path)
         o2a, a2o = _build_alias_maps(list(df.columns))
         dic = {c: o2a[c] for c in df.columns}
-        preset = detect_churn_preset(df)
-        if preset is None:
-            return (df, o2a, a2o, dic,
-                    gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
-                    gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
-                    gr.update(choices=_num_choices(df, list(df.columns)[-1], o2a)),
-                    "", None, None, None, None, "",
-                    "", None, None, "", None, "", "", "")
-        target, feats = preset
+        target = "Exited" if "Exited" in df.columns else list(df.columns)[-1]
+        feats = [c for c in df.columns if c != target and c.lower() not in KNOWN_ID_COLS]
         eda = run_eda(df.copy(), target, o2a)
-        # Dropdown de numéricas
+        # dropdown de numéricas
         num_choices = _num_choices(df, target, o2a)
         first_num = num_choices[0] if num_choices else None
-        # Log-odds single inicial
         single_fig = _plot_logodds_deciles(df, _orig_of(first_num, {v:k for k,v in o2a.items()}) if first_num else target, target, o2a) if first_num else None
         try:
             cfg = TrainConfig(target=target, features=feats)
@@ -836,7 +745,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     )
 
 # ================================================================
-# Bloco 5/5 — Execução no HF Spaces
+# Execução no HF Spaces
 # ================================================================
 if __name__ == "__main__":
     demo.queue().launch(server_name="0.0.0.0", server_port=7860)
