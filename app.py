@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 """
 Retenção de Clientes (Churn) — Regressão Logística | PPCA/UnB
+
 - DADOS & EDA enriquecidos (cartões, faltantes, correlação, prévia)
-- Apelidos PT-BR para colunas (UI mostra apelidos; treino usa nomes originais)
+- Apelidos PT-BR para colunas na UI (treino usa nomes originais)
 - Auto-carrega data/Churn_Modelling.csv e já roda EDA + Treino
+- Correção: nomes pós-OneHot usam colunas ORIGINAIS no get_feature_names_out
 """
 
 # ================================================================
@@ -84,7 +86,6 @@ CUSTOM_CSS = """
 # ================================================================
 # Bloco 2/5 — Aliases PT-BR, Helpers de EDA & Modelagem
 # ================================================================
-# Dicionário de apelidos PT-BR para o dataset Kaggle Churn_Modelling.csv
 ALIASES_PT_ORIGLOW = {
     "rownumber": "Linha",
     "customerid": "ID do Cliente",
@@ -103,12 +104,10 @@ ALIASES_PT_ORIGLOW = {
 }
 
 def _build_alias_maps(cols: List[str]) -> Tuple[Dict[str, str], Dict[str, str]]:
-    """retorna (orig->alias, alias->orig)"""
     o2a, a2o = {}, {}
     for c in cols:
         alias = ALIASES_PT_ORIGLOW.get(c.lower(), None)
         if alias is None:
-            # gera apelido legível: "Customer Age" -> "Customer Age"
             alias = c.strip().replace("_", " ").replace("-", " ").title()
         o2a[c] = alias
         a2o[alias] = c
@@ -123,7 +122,6 @@ def _alias_of(name: str, o2a: Dict[str, str]) -> str:
 def _orig_of(name: str, a2o: Dict[str, str]) -> str:
     return a2o.get(name, name)
 
-# IDs conhecidos a serem removidos das features
 KNOWN_ID_COLS = {"rownumber", "customerid", "surname"}
 
 # ---- Plots auxiliares ----
@@ -187,6 +185,18 @@ def _plot_corr(df: pd.DataFrame, o2a: Dict[str, str]) -> plt.Figure:
     plt.xticks(ticks, [_alias_of(c, o2a) for c in corr.columns], rotation=45, ha="right")
     plt.yticks(ticks, [_alias_of(c, o2a) for c in corr.columns])
     plt.title("Mapa de Correlação (numéricas)")
+    plt.tight_layout()
+    return fig
+
+def _plot_top_features_bar(odds_df: pd.DataFrame, topn: int = 10) -> plt.Figure:
+    top = odds_df.copy()
+    top["|coef|"] = top["coef"].abs()
+    top = top.sort_values("|coef|", ascending=False).head(topn).iloc[::-1]
+    fig = plt.figure(figsize=(6, 4.5))
+    plt.barh(top["variavel"], top["|coef|"])
+    plt.xlabel("|coeficiente|")
+    plt.ylabel("variável (pós-encoding)")
+    plt.title(f"Top {topn} variáveis por |coef|")
     plt.tight_layout()
     return fig
 
@@ -355,24 +365,17 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
     roc_fig = _plot_roc(yte.values, y_proba)
     pr_fig  = _plot_pr(yte.values, y_proba)
 
+    # ----- Nomes pós-encoding e Odds Ratio (usar originais no OHE) -----
     feat_names = []
     if num_cols:
         feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
     if cat_cols:
         ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
-        feat_names += [f"cat__{n}" for n in ohe.get_feature_names_out([_alias_of(c, o2a) for c in cat_cols])]
-
-    # Para manter nomes legíveis, reconstruo os nomes pós-encoding usando aliases originais:
-    feat_names = []
-    if num_cols:
-        feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
-    if cat_cols:
-        ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
-        onames = list(ohe.get_feature_names_out(cat_cols))  # <- usa os nomes ORIGINAIS aqui
+        onames = list(ohe.get_feature_names_out(cat_cols))  # usa nomes ORIGINAIS
         pretty = []
         for n in onames:
-            base = n.split("_")[0]           # ex.: 'Geography'
-            suffix = "_".join(n.split("_")[1:])  # ex.: 'Germany'
+            base = n.split("_")[0]
+            suffix = "_".join(n.split("_")[1:])
             pretty.append(f"cat__{_alias_of(base, o2a)}_{suffix}")
         feat_names += pretty
 
@@ -497,7 +500,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             raise gr.Error("Envie um CSV.")
         df = pd.read_csv(file_obj.name)
         o2a, a2o = _build_alias_maps(list(df.columns))
-        # preset
         preset = detect_churn_preset(df)
         if preset:
             target, feats = preset
@@ -559,7 +561,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     load_sample_btn.click(cb_load_sample, inputs=[],
                           outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd])
 
-    # Atualizar tudo
     def cb_update_all(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote):
         info, tplot, mplot, cplot, head = cb_eda(df, o2a, a2o, target_alias)
         (mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep) = cb_train(
@@ -574,10 +575,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
                  metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
     )
 
-    # Só EDA
-    # (não exposto como botão; já coberto em update_all e load)
-
-    # Treino
     train_btn.click(cb_train,
         inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
         outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
@@ -604,7 +601,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     # Rodapé
     gr.Markdown(FOOTER_MD)
 
-    # ---- Auto-load ao iniciar (se existir data/Churn_Modelling.csv) ----
+    # ---- Auto-load ao iniciar (protegido) ----
     def cb_autoload():
         path = "data/Churn_Modelling.csv"
         if not os.path.exists(path):
@@ -616,14 +613,13 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         dic = {c: o2a[c] for c in df.columns}
         preset = detect_churn_preset(df)
         if preset is None:
-            return (df, o2a, a2o, dic, gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
+            return (df, o2a, a2o, dic,
+                    gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
                     gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
                     "", None, None, None, "",
                     "", None, None, "", None, "", "", "")
         target, feats = preset
-        # EDA
         eda = run_eda(df.copy(), target, o2a)
-        # Treino padrão com proteção — se falhar, mantém EDA e deixa Treino vazio
         try:
             cfg = TrainConfig(target=target, features=feats)
             tr  = train_and_evaluate(df.copy(), cfg, o2a)
@@ -632,7 +628,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             odds_html = tr.odds_table_html
             met_text  = format_metrics(tr.metrics)
             report    = make_report_summary(cfg, tr, o2a)
-        except Exception as e:
+        except Exception:
             met_grid, roc_fig, pr_fig, cm_html, top_fig = "", None, None, "", None
             vif_html, odds_html, met_text, report = "", "", "", ""
         return (
