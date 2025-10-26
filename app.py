@@ -5,6 +5,8 @@ Retenção de Clientes (Churn) — Regressão Logística | PPCA/UnB
 - DADOS & EDA enriquecidos (cartões, faltantes, correlação, prévia)
 - Apelidos PT-BR para colunas na UI (treino usa nomes originais)
 - Auto-carrega data/Churn_Modelling.csv e já roda EDA + Treino
+- Relatório em HTML com botão de download
+- Verificação de linearidade do logit: gráfico "log-odds por decis" (por variável numérica)
 - Correção: nomes pós-OneHot usam colunas ORIGINAIS no get_feature_names_out
 """
 
@@ -200,6 +202,51 @@ def _plot_top_features_bar(odds_df: pd.DataFrame, topn: int = 10) -> plt.Figure:
     plt.tight_layout()
     return fig
 
+# ---- Log-odds por decis (linearidade do logit) ----
+def _plot_logodds_deciles(df: pd.DataFrame, feature: str, target: str, o2a: Dict[str, str]) -> plt.Figure:
+    """Binna em decis, calcula p=mean(y==1) e logit=log(p/(1-p)) por faixa."""
+    s = df[feature]
+    y = df[target]
+    # remover NaNs
+    m = s.notna() & y.notna()
+    s = s[m]; y = y[m]
+    # precisa de variância
+    if s.nunique(dropna=True) < 3:
+        fig = plt.figure(figsize=(5.5, 3.5))
+        plt.text(0.5, 0.5, f"'{_alias_of(feature, o2a)}' sem variação suficiente",
+                 ha="center", va="center")
+        plt.axis("off")
+        return fig
+    # decis (quantis)
+    try:
+        bins = pd.qcut(s, q=10, duplicates="drop")
+    except Exception:
+        bins = pd.qcut(s.rank(method="first"), q=10)  # fallback
+    dfb = pd.DataFrame({"bin": bins, "y": y})
+    g = dfb.groupby("bin")["y"].mean().reset_index()
+    # corrige extremos 0/1
+    eps = 1e-6
+    p = g["y"].clip(eps, 1 - eps).values
+    logit = np.log(p / (1 - p))
+    # eixo x como centro do bin (média)
+    centers = df.groupby(bins)["bin"].apply(lambda x: x) if False else None
+    # usa a média do valor em cada bin para o eixo x
+    x_cent = pd.DataFrame({"s": s, "bin": bins}).groupby("bin")["s"].mean().values
+
+    fig = plt.figure(figsize=(6, 4))
+    plt.plot(x_cent, logit, marker="o", linestyle="-", label="log-odds por decis")
+    # tendência linear
+    if len(x_cent) >= 2:
+        coeffs = np.polyfit(x_cent, logit, deg=1)
+        xr = np.linspace(np.min(x_cent), np.max(x_cent), 100)
+        plt.plot(xr, coeffs[0] * xr + coeffs[1], linestyle="--", label="tendência linear")
+    plt.xlabel(_alias_of(feature, o2a))
+    plt.ylabel("log-odds")
+    plt.title(f"Linearidade do logit — {_alias_of(feature, o2a)}")
+    plt.legend()
+    plt.tight_layout()
+    return fig
+
 def _confusion_metrics(y_true: np.ndarray, y_pred: np.ndarray) -> Dict[str, float]:
     tn, fp, fn, tp = confusion_matrix(y_true, y_pred).ravel()
     acc = accuracy_score(y_true, y_pred)
@@ -268,7 +315,7 @@ def run_eda(df: pd.DataFrame, target_col: str, o2a: Dict[str, str]) -> EDAResult
     <div class="eda-cards">
       <div class="eda-card"><div class="big">{miss_pct:.2f}%</div><div class="lbl">% faltantes (média)</div></div>
       <div class="eda-card"><div class="big">{_alias_of(target_col, o2a)}</div><div class="lbl">Alvo</div></div>
-      <div class="eda-card"><div class="big">{df[target_col].nunique()}</div><div class="lbl">Classes do Alvo</div></div>
+      <div class="eda-card"><div class="big">{y.nunique()}</div><div class="lbl">Classes do Alvo</div></div>
     </div>
     """
     target_plot = _plot_target_balance(y, _alias_of(target_col, o2a))
@@ -407,23 +454,56 @@ def format_metrics(m: Dict[str, float]) -> str:
         f"F1-score: {m.get('f1', float('nan')):.4f}",
     ])
 
-def make_report_summary(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, str]) -> str:
-    lines = [
-        "# Sumário do Modelo — Regressão Logística (Churn)\n",
-        f"Alvo: {_alias_of(cfg.target, o2a)}",
-        f"Features ({len(cfg.features)}): {', '.join([_alias_of(x, o2a) for x in cfg.features])}",
-        f"Penalidade: {cfg.penalty} | C: {cfg.C} | SMOTE: {cfg.use_smote} | Test size: {cfg.test_size}",
-        "\n## Métricas",
-        format_metrics(tr.metrics),
-        "\n## Principais variáveis (por |coef|):"
-    ]
+# ---- Relatório HTML bonito ----
+def make_report_summary_html(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, str]) -> str:
+    # Top 10 da tabela de odds
+    top_html = ""
     try:
-        head = pd.read_html(tr.odds_table_html)[0].head(10)
-        for _, r in head.iterrows():
-            lines.append(f"- {r['variavel']}: coef={r['coef']:.3f}, OR={r['odds_ratio']:.3f}")
+        top = pd.read_html(tr.odds_table_html)[0].copy()
+        top["|coef|"] = top["coef"].abs()
+        top = top.sort_values("|coef|", ascending=False).head(10)
+        top_html = top.to_html(index=False)
     except Exception:
-        lines.append("(Falha ao ler a tabela de odds para sumarização.)")
-    return "\n".join(lines)
+        top_html = "<i>(Falha ao gerar tabela TOP 10.)</i>"
+
+    feats_str = ", ".join([_alias_of(x, o2a) for x in cfg.features])
+
+    return f"""
+    <h2 style="margin-top:0">Relatório — Regressão Logística (Churn)</h2>
+    <h3>Configuração</h3>
+    <ul>
+      <li><b>Alvo:</b> {_alias_of(cfg.target, o2a)}</li>
+      <li><b>Features ({len(cfg.features)}):</b> {feats_str}</li>
+      <li><b>Penalidade:</b> {cfg.penalty} | <b>C:</b> {cfg.C} | <b>SMOTE:</b> {cfg.use_smote} | <b>Test size:</b> {cfg.test_size}</li>
+    </ul>
+
+    <h3>Métricas</h3>
+    <div class="metrics-grid">
+      <div class="metric-card"><div class="big">{tr.metrics.get('auc', float('nan')):.3f}</div><div class="lbl">AUC</div></div>
+      <div class="metric-card"><div class="big">{tr.metrics.get('acuracia', float('nan')):.3f}</div><div class="lbl">Acurácia</div></div>
+      <div class="metric-card"><div class="big">{tr.metrics.get('precisao', float('nan')):.3f}</div><div class="lbl">Precisão</div></div>
+      <div class="metric-card"><div class="big">{tr.metrics.get('sensibilidade', float('nan')):.3f}</div><div class="lbl">Recall</div></div>
+      <div class="metric-card"><div class="big">{tr.metrics.get('especificidade', float('nan')):.3f}</div><div class="lbl">Especificidade</div></div>
+      <div class="metric-card"><div class="big">{tr.metrics.get('f1', float('nan')):.3f}</div><div class="lbl">F1-score</div></div>
+    </div>
+
+    <h3>Interpretação (Coeficientes & Odds Ratio)</h3>
+    <p>Coeficientes positivos aumentam o log-odds de churn (OR &gt; 1); negativos reduzem (OR &lt; 1).
+    Abaixo, as 10 variáveis com maior |coef|:</p>
+    {top_html}
+
+    <h3>Checklist — Itens da Tarefa 5</h3>
+    <ul>
+      <li><b>(a) Regressão Logística + interpretação:</b> OK</li>
+      <li><b>(b) Pressupostos:</b> desbalanceamento (gráfico + SMOTE), VIF (multicolinearidade) e <i>linearidade do logit</i> (gráfico de log-odds por decis na aba Dados & EDA).</li>
+      <li><b>(c) Importância:</b> ranking por |coef| + tabela de OR (Top 10).</li>
+      <li><b>(d) Avaliação:</b> AUC/ROC, Precisão, Recall, Especificidade, F1, Matriz de confusão e Curva PR.</li>
+    </ul>
+
+    <h4>Observação</h4>
+    <p>Se a linearidade do logit em alguma contínua estiver pobre, considerar <b>splines</b>,
+    <b>transformações</b> ou <b>binning supervisionado</b>.</p>
+    """
 
 # ================================================================
 # Bloco 4/5 — Interface (Gradio)
@@ -460,6 +540,16 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             miss_plot = gr.Plot(label="Faltantes (%) por coluna")
         with gr.Row():
             corr_plot = gr.Plot(label="Mapa de Correlação (numéricas)")
+
+        with gr.Accordion("📈 Linearidade do logit (log-odds por decis)", open=False):
+            with gr.Row():
+                numvar_dd = gr.Dropdown(label="Variável numérica", choices=[], multiselect=False)
+                gen_all_btn = gr.Button("Gerar todos (stack)")
+            with gr.Row():
+                logodds_plot = gr.Plot(label="Log-odds por decis (selecionada)")
+            with gr.Row():
+                logodds_all_plot = gr.Plot(label="Todas as numéricas (stack)")
+
         with gr.Row():
             head_html = gr.HTML(label="Prévia do Dataset (10 primeiras linhas)")
 
@@ -487,7 +577,10 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         with gr.Row():
             metrics_box = gr.Textbox(label="Métricas (texto)", lines=10)
         with gr.Row():
-            report_box = gr.Textbox(label="Resumo para Relatório (copiar/colar)", lines=14)
+            report_html = gr.HTML(label="Relatório (HTML)")
+        with gr.Row():
+            download_btn = gr.Button("⬇️ Baixar Relatório (HTML)")
+            download_file = gr.File(label="Arquivo", visible=False)
 
     # ---- Estado ----
     state_df = gr.State(None)
@@ -495,6 +588,13 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     state_a2o = gr.State({})
 
     # ---- Callbacks ----
+    def _num_choices(df, target, o2a):
+        """lista de aliases para variáveis numéricas (exceto alvo)"""
+        if df is None or target not in df.columns:
+            return []
+        cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
+        return [_alias_of(c, o2a) for c in cols]
+
     def cb_load(file_obj):
         if file_obj is None:
             raise gr.Error("Envie um CSV.")
@@ -507,10 +607,14 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
                              value=_apply_alias_list(feats, o2a))
         else:
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns], o2a))
+            target = list(df.columns)[-1]
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a))
         dic = {c: o2a[c] for c in df.columns}
-        return df, o2a, a2o, dic, tgt, feat
+        # atualiza dropdown de linearidade
+        num_choices = _num_choices(df, target, o2a)
+        first_num = num_choices[0] if num_choices else None
+        return df, o2a, a2o, dic, tgt, feat, gr.update(choices=num_choices, value=first_num)
 
     def cb_load_sample():
         path = "data/Churn_Modelling.csv"
@@ -525,10 +629,13 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
                              value=_apply_alias_list(feats, o2a))
         else:
-            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a))
-            feat = gr.update(choices=_apply_alias_list([c for c in df.columns], o2a))
+            target = list(df.columns)[-1]
+            tgt = gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a))
+            feat = gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a))
         dic = {c: o2a[c] for c in df.columns}
-        return df, o2a, a2o, dic, tgt, feat
+        num_choices = _num_choices(df, target, o2a)
+        first_num = num_choices[0] if num_choices else None
+        return df, o2a, a2o, dic, tgt, feat, gr.update(choices=num_choices, value=first_num)
 
     def cb_eda(df, o2a, a2o, target_alias):
         if df is None:
@@ -538,6 +645,53 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         target = _orig_of(target_alias, a2o)
         res = run_eda(df.copy(), target, o2a)
         return res.info_html, res.target_plot, res.miss_plot, res.corr_plot, res.head_html
+
+    def cb_logodds_single(df, o2a, a2o, target_alias, var_alias):
+        if df is None or not target_alias or not var_alias:
+            return None
+        target = _orig_of(target_alias, a2o)
+        var = _orig_of(var_alias, a2o)
+        return _plot_logodds_deciles(df, var, target, o2a)
+
+    def cb_logodds_all(df, o2a, a2o, target_alias):
+        if df is None or not target_alias:
+            return None
+        target = _orig_of(target_alias, a2o)
+        num_cols = [c for c in df.select_dtypes(include=[np.number]).columns if c != target]
+        if not num_cols:
+            return None
+        # figura alta com subplots empilhados
+        n = len(num_cols)
+        fig = plt.figure(figsize=(7, max(2.5 * n, 3)))
+        for i, c in enumerate(num_cols, 1):
+            ax = fig.add_subplot(n, 1, i)
+            # monta dados de log-odds por decis
+            s = df[c]; y = df[target]
+            m = s.notna() & y.notna()
+            s = s[m]; y = y[m]
+            if s.nunique(dropna=True) < 3:
+                ax.text(0.5, 0.5, f"'{_alias_of(c, o2a)}' sem variação",
+                        ha="center", va="center")
+                ax.axis("off"); continue
+            try:
+                bins = pd.qcut(s, q=10, duplicates="drop")
+            except Exception:
+                bins = pd.qcut(s.rank(method="first"), q=10)
+            g = pd.DataFrame({"bin": bins, "y": y}).groupby("bin")["y"].mean().reset_index()
+            eps = 1e-6
+            p = g["y"].clip(eps, 1 - eps).values
+            logit = np.log(p / (1 - p))
+            x_cent = pd.DataFrame({"s": s, "bin": bins}).groupby("bin")["s"].mean().values
+            ax.plot(x_cent, logit, marker="o", linestyle="-")
+            if len(x_cent) >= 2:
+                coeffs = np.polyfit(x_cent, logit, deg=1)
+                xr = np.linspace(np.min(x_cent), np.max(x_cent), 100)
+                ax.plot(xr, coeffs[0] * xr + coeffs[1], linestyle="--")
+            ax.set_ylabel("log-odds")
+            ax.set_xlabel(_alias_of(c, o2a))
+            ax.set_title(f"Log-odds por decis — {_alias_of(c, o2a)}")
+        fig.tight_layout()
+        return fig
 
     def cb_train(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote):
         if df is None:
@@ -552,50 +706,76 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         return (
             tr.metrics_grid_html, tr.roc_fig, tr.pr_fig, tr.cmatrix_html, tr.topfeat_fig,
             tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>",
-            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary(cfg, tr, o2a),
+            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary_html(cfg, tr, o2a),
         )
 
     # Bind
     load_btn.click(cb_load, inputs=[in_file],
-                   outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd])
+                   outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd])
     load_sample_btn.click(cb_load_sample, inputs=[],
-                          outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd])
+                          outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd])
 
-    def cb_update_all(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote):
+    # EDA
+    def cb_update_all(df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote, var_alias):
+        # EDA
         info, tplot, mplot, cplot, head = cb_eda(df, o2a, a2o, target_alias)
+        # Log-odds single (se houver)
+        single_fig = cb_logodds_single(df, o2a, a2o, target_alias, var_alias)
+        # Treino
         (mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep) = cb_train(
             df, o2a, a2o, target_alias, feats_alias, penalty, C, test_size, use_smote
         )
-        return info, tplot, mplot, cplot, head, mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep
+        return info, tplot, mplot, cplot, single_fig, head, mgrid, roc, pr, cm, topfeat, vif, odds, mtxt, rep
 
     update_all_btn.click(
         cb_update_all,
-        inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
-                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
+        inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk, numvar_dd],
+        outputs=[eda_info_html, eda_plot, miss_plot, corr_plot, logodds_plot, head_html,
+                 metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
 
+    # Log-odds (single e all)
+    numvar_dd.change(cb_logodds_single,
+        inputs=[state_df, state_o2a, state_a2o, target_dd, numvar_dd],
+        outputs=[logodds_plot]
+    )
+    gen_all_btn.click(cb_logodds_all,
+        inputs=[state_df, state_o2a, state_a2o, target_dd],
+        outputs=[logodds_all_plot]
+    )
+
+    # Treino
     train_btn.click(cb_train,
         inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
+        outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
 
     refresh_btn.click(cb_train,
         inputs=[state_df, state_o2a, state_a2o, target_dd, feats_dd, penalty, C, test_size, smote_chk],
-        outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_box]
+        outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
+
+    # Download do relatório (HTML)
+    def cb_export_report(html_str):
+        path = "relatorio_churn.html"
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Relatório Churn</title></head><body>{html_str}</body></html>")
+        return gr.update(visible=True), path
+
+    download_btn.click(cb_export_report, inputs=[report_html], outputs=[download_file, download_file])
 
     def cb_clear():
         return (None, {}, {}, {},  # states e cols_out
-                gr.update(choices=[], value=None), gr.update(choices=[], value=[]),
-                "", None, None, None, "",  # EDA
-                "", None, None, "", None, "", "", ""  # Train
+                gr.update(choices=[], value=None), gr.update(choices=[], value=[]), gr.update(choices=[], value=None),
+                "", None, None, None, None,  # EDA resumos + logodds single
+                "",  # head
+                "", None, None, "", None, "", "", ""  # Train/Report
                 )
     clear_btn.click(cb_clear, inputs=[], outputs=[
-        state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd,
-        eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
-        metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot,
-        vif_html, odds_html, metrics_box, report_box
+        state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd,
+        eda_info_html, eda_plot, miss_plot, corr_plot, logodds_plot,
+        head_html, metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot,
+        vif_html, odds_html, metrics_box, report_html
     ])
 
     # Rodapé
@@ -605,8 +785,8 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
     def cb_autoload():
         path = "data/Churn_Modelling.csv"
         if not os.path.exists(path):
-            return (None, {}, {}, {}, gr.update(choices=[]), gr.update(choices=[]),
-                    "", None, None, None, "",
+            return (None, {}, {}, {}, gr.update(choices=[]), gr.update(choices=[]), gr.update(choices=[], value=None),
+                    "", None, None, None, None, "",
                     "", None, None, "", None, "", "", "")
         df = pd.read_csv(path)
         o2a, a2o = _build_alias_maps(list(df.columns))
@@ -616,10 +796,16 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             return (df, o2a, a2o, dic,
                     gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
                     gr.update(choices=_apply_alias_list(list(df.columns), o2a)),
-                    "", None, None, None, "",
+                    gr.update(choices=_num_choices(df, list(df.columns)[-1], o2a)),
+                    "", None, None, None, None, "",
                     "", None, None, "", None, "", "", "")
         target, feats = preset
         eda = run_eda(df.copy(), target, o2a)
+        # Dropdown de numéricas
+        num_choices = _num_choices(df, target, o2a)
+        first_num = num_choices[0] if num_choices else None
+        # Log-odds single inicial
+        single_fig = _plot_logodds_deciles(df, _orig_of(first_num, {v:k for k,v in o2a.items()}) if first_num else target, target, o2a) if first_num else None
         try:
             cfg = TrainConfig(target=target, features=feats)
             tr  = train_and_evaluate(df.copy(), cfg, o2a)
@@ -627,7 +813,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             vif_html = tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>"
             odds_html = tr.odds_table_html
             met_text  = format_metrics(tr.metrics)
-            report    = make_report_summary(cfg, tr, o2a)
+            report    = make_report_summary_html(cfg, tr, o2a)
         except Exception:
             met_grid, roc_fig, pr_fig, cm_html, top_fig = "", None, None, "", None
             vif_html, odds_html, met_text, report = "", "", "", ""
@@ -636,17 +822,18 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a)),
             gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
                       value=_apply_alias_list(feats, o2a)),
-            eda.info_html, eda.target_plot, eda.miss_plot, eda.corr_plot, eda.head_html,
+            gr.update(choices=num_choices, value=first_num),
+            eda.info_html, eda.target_plot, eda.miss_plot, eda.corr_plot, single_fig, eda.head_html,
             met_grid, roc_fig, pr_fig, cm_html, top_fig, vif_html, odds_html, met_text, report
         )
 
     demo.load(
         cb_autoload,
         inputs=None,
-        outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd,
-                 eda_info_html, eda_plot, miss_plot, corr_plot, head_html,
+        outputs=[state_df, state_o2a, state_a2o, cols_out, target_dd, feats_dd, numvar_dd,
+                 eda_info_html, eda_plot, miss_plot, corr_plot, logodds_plot, head_html,
                  metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot,
-                 vif_html, odds_html, metrics_box, report_box]
+                 vif_html, odds_html, metrics_box, report_html]
     )
 
 # ================================================================
