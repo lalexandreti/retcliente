@@ -368,12 +368,11 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
         feat_names += [f"num__{_alias_of(c, o2a)}" for c in num_cols]
     if cat_cols:
         ohe: OneHotEncoder = pipe.named_steps["pre"].named_transformers_["cat"]
-        onames = list(ohe.get_feature_names_out(cat_cols))
-        # substitui prefixos originais por alias (ex.: Geography_Germany -> País/Região_Germany)
+        onames = list(ohe.get_feature_names_out(cat_cols))  # <- usa os nomes ORIGINAIS aqui
         pretty = []
         for n in onames:
-            base = n.split("_")[0]  # coluna original
-            suffix = "_".join(n.split("_")[1:])
+            base = n.split("_")[0]           # ex.: 'Geography'
+            suffix = "_".join(n.split("_")[1:])  # ex.: 'Germany'
             pretty.append(f"cat__{_alias_of(base, o2a)}_{suffix}")
         feat_names += pretty
 
@@ -624,18 +623,25 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         target, feats = preset
         # EDA
         eda = run_eda(df.copy(), target, o2a)
-        # Treino padrão
-        cfg = TrainConfig(target=target, features=feats)
-        tr  = train_and_evaluate(df.copy(), cfg, o2a)
+        # Treino padrão com proteção — se falhar, mantém EDA e deixa Treino vazio
+        try:
+            cfg = TrainConfig(target=target, features=feats)
+            tr  = train_and_evaluate(df.copy(), cfg, o2a)
+            met_grid, roc_fig, pr_fig, cm_html, top_fig = tr.metrics_grid_html, tr.roc_fig, tr.pr_fig, tr.cmatrix_html, tr.topfeat_fig
+            vif_html = tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>"
+            odds_html = tr.odds_table_html
+            met_text  = format_metrics(tr.metrics)
+            report    = make_report_summary(cfg, tr, o2a)
+        except Exception as e:
+            met_grid, roc_fig, pr_fig, cm_html, top_fig = "", None, None, "", None
+            vif_html, odds_html, met_text, report = "", "", "", ""
         return (
             df, o2a, a2o, dic,
             gr.update(choices=_apply_alias_list(list(df.columns), o2a), value=_alias_of(target, o2a)),
             gr.update(choices=_apply_alias_list([c for c in df.columns if c != target], o2a),
                       value=_apply_alias_list(feats, o2a)),
             eda.info_html, eda.target_plot, eda.miss_plot, eda.corr_plot, eda.head_html,
-            tr.metrics_grid_html, tr.roc_fig, tr.pr_fig, tr.cmatrix_html, tr.topfeat_fig,
-            tr.vif_html if tr.vif_html is not None else "<i>(Sem VIF — não há variáveis numéricas suficientes.)</i>",
-            tr.odds_table_html, format_metrics(tr.metrics), make_report_summary(cfg, tr, o2a)
+            met_grid, roc_fig, pr_fig, cm_html, top_fig, vif_html, odds_html, met_text, report
         )
 
     demo.load(
