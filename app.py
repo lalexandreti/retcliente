@@ -339,12 +339,14 @@ class TrainResult:
     metrics: Dict[str, float]
     metrics_grid_html: str
     odds_table_html: str
+    odds_df: pd.DataFrame            
     vif_html: Optional[str]
     roc_fig: plt.Figure
     pr_fig: plt.Figure
     topfeat_fig: plt.Figure
     cmatrix_html: str
     feature_names: List[str]
+
 
 def _metrics_grid_html(m: Dict[str, float]) -> str:
     return f"""
@@ -436,6 +438,7 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
         metrics=metrics,
         metrics_grid_html=_metrics_grid_html(metrics),
         odds_table_html=odds_html,
+        odds_df=odds_df,                 
         vif_html=vif_html,
         roc_fig=roc_fig,
         pr_fig=pr_fig,
@@ -443,6 +446,7 @@ def train_and_evaluate(df: pd.DataFrame, cfg: TrainConfig, o2a: Dict[str, str]) 
         cmatrix_html=cm_html,
         feature_names=feat_names,
     )
+
 
 def format_metrics(m: Dict[str, float]) -> str:
     return "\n".join([
@@ -454,22 +458,24 @@ def format_metrics(m: Dict[str, float]) -> str:
         f"F1-score: {m.get('f1', float('nan')):.4f}",
     ])
 
-# ---- Relatório HTML bonito ----
+# ---- Relatório HTML
 def make_report_summary_html(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, str]) -> str:
-    # Top 10 da tabela de odds
-    top_html = ""
+    # Top 10 por |coef|
     try:
-        top = pd.read_html(tr.odds_table_html)[0].copy()
+        top = tr.odds_df.copy()
         top["|coef|"] = top["coef"].abs()
         top = top.sort_values("|coef|", ascending=False).head(10)
-        top_html = top.to_html(index=False)
+        top_html = top[["variavel", "coef", "odds_ratio"]].to_html(index=False)
+        top_note = ""
     except Exception:
-        top_html = "<i>(Falha ao gerar tabela TOP 10.)</i>"
+        top_html = ""
+        top_note = "<i>(Não foi possível gerar a tabela TOP 10.)</i>"
 
     feats_str = ", ".join([_alias_of(x, o2a) for x in cfg.features])
 
     return f"""
     <h2 style="margin-top:0">Relatório — Regressão Logística (Churn)</h2>
+
     <h3>Configuração</h3>
     <ul>
       <li><b>Alvo:</b> {_alias_of(cfg.target, o2a)}</li>
@@ -491,6 +497,9 @@ def make_report_summary_html(cfg: TrainConfig, tr: TrainResult, o2a: Dict[str, s
     <p>Coeficientes positivos aumentam o log-odds de churn (OR &gt; 1); negativos reduzem (OR &lt; 1).
     Abaixo, as 10 variáveis com maior |coef|:</p>
     {top_html}
+    {top_note}
+    """
+
 
     <h3>Checklist — Itens da Tarefa 5</h3>
     <ul>
@@ -578,9 +587,7 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
             metrics_box = gr.Textbox(label="Métricas (texto)", lines=10)
         with gr.Row():
             report_html = gr.HTML(label="Relatório (HTML)")
-        with gr.Row():
-            download_btn = gr.Button("⬇️ Baixar Relatório (HTML)")
-            download_file = gr.File(label="Arquivo", visible=False)
+    
 
     # ---- Estado ----
     state_df = gr.State(None)
@@ -755,14 +762,6 @@ with gr.Blocks(css=CUSTOM_CSS, title="PPCA Tarefa 5 — Churn (Logística)") as 
         outputs=[metrics_grid_html, roc_plot, pr_plot, cm_html, topfeat_plot, vif_html, odds_html, metrics_box, report_html]
     )
 
-    # Download do relatório (HTML)
-    def cb_export_report(html_str):
-        path = "relatorio_churn.html"
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(f"<!DOCTYPE html><html><head><meta charset='utf-8'><title>Relatório Churn</title></head><body>{html_str}</body></html>")
-        return gr.update(visible=True), path
-
-    download_btn.click(cb_export_report, inputs=[report_html], outputs=[download_file, download_file])
 
     def cb_clear():
         return (None, {}, {}, {},  # states e cols_out
